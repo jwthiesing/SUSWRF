@@ -7,6 +7,9 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 
 typedef void (*cc_task_fn)(void*, long long, long long, int);
 
@@ -33,6 +36,9 @@ void run_chunks(int worker) {
 }
 
 void worker_main(int id) {
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);       // (else macOS may keep the pool on slow cores)
+#endif
     unsigned long long seen = 0;
     for (;;) {
         {

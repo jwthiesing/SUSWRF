@@ -32,10 +32,10 @@ The Quality card of the settings has two rows. The HUD card has two developer ro
 |---|---:|---|
 | Off (native clouds) | 1 | Native cloud pass. No history, no extra memory. |
 | Performance | 0.5 | Fastest. |
-| Balanced (recommended when on) | 0.67 | The suggested mode once turned on. |
+| Balanced | 0.67 | |
 | Quality | 0.75 | |
 | Ultra Quality | 0.85 | |
-| Automatic | 0.5 to 0.85 | Chooses the scale from GPU time and simulation load. |
+| Automatic (recommended, the default) | 0.5 to 0.85 | Chooses the scale from GPU time and simulation load. |
 
 The scale applies to the internal picture size. That size already includes the render scale and dynamic resolution. At 1280 × 720 internal, Balanced marches 858 × 482 cloud samples.
 
@@ -64,13 +64,13 @@ Automatic uses the ladder 0.5, 0.6, 0.67, 0.75, 0.85.
 
 - It starts at 0.67, or lower if the load cap is lower.
 - It keeps an average of the whole-frame GPU time.
-- It steps down one level after 0.5 s above 1.08 × the frame budget.
-- It steps up one level after 2.5 s below 0.72 × the frame budget.
+- It steps down one level after 0.5 s above 1.08 × the frame budget, or two levels above 2.2 ×.
+- It steps up one level after 2.5 s below 0.72 × the frame budget. If that step does not last 8 s, the next wait is twice as long, up to 5 minutes.
 - It changes at most once every 2 s. It ignores 400 ms of measurements after a change.
 - The load level caps it: level 0 at 0.85, level 1 at 0.75, level 2 at 0.67, level 3 at 0.6, level 4 at 0.5. Simulation Priority starts at level 2.
-- Without a GPU timer only the load cap applies.
+- Without a GPU timer it goes by the time between frames. That shows when the GPU is too slow, not how much is left, so a step up is only tried now and then.
 
-The cloud scale is the first knob. While the cloud scale is above 0.5, dynamic resolution does not step down. While dynamic resolution is below 1 and the frame is within budget, Automatic receives a neutral GPU time, so it does not raise the cloud scale before dynamic resolution recovers. A scale change resets the history.
+The cloud scale is the first knob. While the cloud scale is above 0.5, dynamic resolution does not step down, unless the frame is above 2.2 × its budget. While dynamic resolution is below 1 and the frame is within budget, Automatic receives a neutral GPU time, so it does not raise the cloud scale before dynamic resolution recovers. A scale change resets the history.
 
 ### Cloud resolution
 
@@ -347,7 +347,7 @@ The low-res program still declares the 4 unused map and G-buffer samplers (16 de
 - **Jitter period.** 16 frames (Performance, Balanced, Automatic) or 8 frames (Quality, Ultra Quality).
 - **Slider drags.** Dragging the density or rain slider resets the history every frame while it moves.
 - **First-use compile.** With a cold browser shader cache, the temporal programs add about 15 s to the first page load (Balanced saved) or cause one pause of about 16 s when switched on mid-session (measured below). With a warm cache the page loaded in under 0.5 s.
-- **Default setting.** Off is the default for every player without a saved value, including 3.4.7 profiles, because the close tornado, night and lightning views are not yet verified and the first use costs a one-time shader compile. Making Balanced the default is the one constant `TEMPORAL_DEFAULT` in game.js.
+- **Default setting.** Automatic is the default for every player without saved display settings; it used to be Off. Close tornado, night, lightning and power flash views were compared with Off on an Apple M5 Pro at 1920 x 1080: no smearing or lost cloud detail was seen, and the frame rate was 1.5 to 2.2 times as high. After a flash at night the cloud keeps a very faint glow (a few levels of 255) for some 20 frames. Not compared on other graphics cards. The first use still costs a one-time shader compile. The default is the one constant `TEMPORAL_DEFAULT` in game.js.
 
 ## Running the tests
 

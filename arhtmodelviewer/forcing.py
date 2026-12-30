@@ -820,7 +820,7 @@ def apply_ease_cap(patch, cores: np.ndarray, dt: float, strength: float, tau: fl
 # ---------------------------------------------------------- relaxation rim
 RIM_FIELDS_ENV = ("u", "v", "thp", "qv")
 RIM_FIELDS_ZERO = ("w", "qc", "qr", "qi", "qs", "qg", "nr", "ni", "ns", "ng")
-AEROSOL_FIELDS = ("nwfa", "nifa")
+AEROSOL_FIELDS = ("nwfa", "nifa", "qnn", "nn")     # (the last two: NSSL's and WDM6's cloud condensation nuclei)
 
 
 def hydrometeor_fields(st) -> tuple:

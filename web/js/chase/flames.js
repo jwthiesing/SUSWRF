@@ -104,6 +104,7 @@ const Flames = (() => {
       vec3 e = m * (float(j) + 0.5) / 10.0; float h = max(0.0, e.z - gnd(e.xy)), l = lvl(h); vec3 u = uvB(e.xy, h, l);
       tau += 0.4 * inside(u) * lift(u.xy, h) * ext(textureLod(qB, u, 0.0).r * 255.0) * D / 10.0;
     }
+    if (cN > 0 || dstK > 0.0) tau += veil(m / max(D, 1.0), 0.0, D, 0.5);      // the cloud, rain and tornado dust between
     see = exp(-tau); va = a; vz = z; vb = b;
     gl_Position = see < 0.01 ? vec4(2.0, 2.0, 2.0, 1.0) : VP * vec4(eye + vp * s, 1.0);
   }`;

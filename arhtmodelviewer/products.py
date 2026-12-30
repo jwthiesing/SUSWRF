@@ -240,7 +240,8 @@ def swath_codes(patch):
     ny, nx = st.w.shape[1:]
     k2, k5 = int(np.searchsorted(zh, 2000.0)), int(np.searchsorted(zh, 5000.0))
     # (Python numbers only: a NumPy one would make the original's arithmetic double)
-    if (getattr(cp, "__cpu_backend__", False) or k5 <= k2 or ny < 2 or nx < 2
+    plain = getattr(cp, "__cpu_backend__", False) and not getattr(cp, "__metal_backend__", False)     # (the CPU backend)
+    if (plain or k5 <= k2 or ny < 2 or nx < 2
             or not all(type(a) in (int, float) for a in (dx, cyc, mx, my))
             or not all(a.dtype == cp.float32 and a.flags.c_contiguous for a in (st.u, st.v, st.w))
             or st.u.shape[1:] != (ny, nx + 1) or st.v.shape[1:] != (ny + 1, nx)):

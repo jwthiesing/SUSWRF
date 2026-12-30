@@ -93,6 +93,16 @@ ok(W.burntAt(0, 0) && !W.burntAt(1500, 0), 'burnt inside, not outside');
   const b = run('hop'); b.S.pics = r.S.pics; b.frames(100); const p = b.programs(); b.frames(100);
   ok(b.programs() === p, `a smoke shader that does not build is tried once (${p} programs)`);
 }
+{ // the storm in front of them: smoke, flames, sparks and the fire's light are drawn over the finished picture, whose cloud has no
+  // depth, so each asks veil(); its nests come finest first after the box, and the coarsest read first had no funnel in it
+  const X = require('../web/js/chase/wildfx.js')._src, F = require('../web/js/chase/flames.js'), fx = fs.readFileSync(path.join(__dirname, '../web/js/chase/wildfx.js'), 'utf8');
+  const box = F.list('', X.UP).box[0], glow = /const GLOW = [\s\S]*?`;/.exec(fx)[0];
+  ok([X.MARCH, X.BV, box, glow].every(q => /veil\(/.test(q)) && /Flames\.list\(COMMON \+ VEIL/.test(fx), 'cloud, rain and tornado dust hide the smoke, flames, sparks and light behind them');
+  const order = cN => { const got = [], m = /for \((int j = 1; j <= cN; j\+\+)\) \{[^\n]*\n\s*(int i = [^;]+;)/.exec(X.MARCH); new Function('cN', 'got', `for (${m[1].replace('int', 'let')}) { ${m[2].replace('int', 'let')} got.push(i); }`)(cN, got); return got.join(); };
+  ok(order(5) === '1,2,3,4,0' && order(1) === '0', `the volumes are asked in the order ${order(5)}: the finest nest first, the box last`);
+  const R = fs.readFileSync(path.join(__dirname, '../web/js/chase/render.js'), 'utf8');
+  ok(/insets come finest first/.test(R) && /const wildClouds = [^;]*volTex[\s\S]{0,200}head\.insets/.test(R), 'as render.js hands them over');
+}
 { // what the flames are drawn from (flames.js): the model's arrival times, and a guess for the ground just ahead
   const F = require('../web/js/chase/flames.js'), m = W.burnMap(), w = F.arrivals(m, [1000, 0]), N = Math.sqrt(w.a.length / 2);
   const at = (x, y) => { const k = 2 * (Math.floor((y - w.y0) / w.c) * N + Math.floor((x - w.x0) / w.c)); return [w.a[k], w.a[k + 1]]; };

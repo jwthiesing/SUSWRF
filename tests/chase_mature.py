@@ -207,6 +207,13 @@ def scenes(real=None):
     # inside the forward flank's rain and hail with the rain-wrapped tornado ahead (a slow Mac's bug report), and the storm from 30 km
     S['soak'] = dict(snaps=run(2, .85, wrap=lambda i: True, soak=lambda i: .5), shots=runs, frames=130)
     S['far30'] = dict(snaps=run(1, .85), shots=three(60), frames=90)
+    # the frame-rate stress scenes (tests/chase_stress.py): much of one thing, then of everything.  A new snapshot every
+    # second, as real-time chase uploads them; the finest nest leaves and comes back
+    busy = dict(every=60, wrap=lambda i: True, soak=lambda i: .8)
+    S['st_cloud'] = dict(snaps=run(4, .95, every=60), shots=[120], frames=240)
+    S['st_rain'] = dict(snaps=run(4, .95, **busy), shots=[120], frames=240)
+    S['st_debris'] = dict(snaps=run(4, .7, every=60), shots=[120], frames=240)
+    S['st_all'] = dict(snaps=run(8, .95, grids=lambda i: fine[:3] if i in (3, 6) else fine, **busy), shots=[120, 360], frames=480)
     for i, p in enumerate(real or []):
         S[f'real{i}'] = dict(snaps=[(0, dict(real=str(p)), 0)], shots=three(40, 100), frames=120)
     return S

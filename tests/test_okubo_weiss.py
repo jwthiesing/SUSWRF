@@ -178,7 +178,7 @@ class Backends(unittest.TestCase):
     def test_processor_mode_gives_the_same(self):
         import importlib.util
         import tempfile
-        if not importlib.util.find_spec("ziglang"):
+        if not importlib.util.find_spec("ziglang") and sys.platform != "darwin":
             self.skipTest("the CPU backend's compiler (ziglang) is not installed")
         with tempfile.TemporaryDirectory() as d:
             f = str(Path(d) / "cpu.npy")

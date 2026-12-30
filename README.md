@@ -6,7 +6,7 @@ A simple GPU-based app that runs a modified version of WRF, with a 3-D storm cha
 
 ## What you need
 
-- Windows
+- Windows (for a Mac, see [On a Mac](#on-a-mac))
 - 8 GB of memory
 - An NVIDIA graphics card, GTX 10 series or newer, with at least 4 GB of graphics memory and an up-to-date driver
 - Internet for setup, a download of about 3.7 GB
@@ -38,19 +38,45 @@ Double-click **`Chase-Test.cmd`**. It opens straight into chase mode with a buil
 
 The first start compiles shaders, so **Drive** stays grey for about 20 seconds on an RTX 4070 Ti, and longer on slower PCs. Press **H** for the menu and settings.
 
+### On a Mac
+
+It runs on Macs with Apple Silicon (M1 or newer), with the model on the processor. You need 16 GB of memory, internet for setup, and two things that setup does not install for you:
+
+- **Python 3.13** from [python.org](https://www.python.org/downloads/macos/). 3.12 and 3.14 are accepted too.
+- **Apple's Command Line Tools.** Open Terminal and run `xcode-select --install`.
+
+1. Download **Source code (zip)** as above and double-click it to extract it.
+2. Double-click **`Atmos-WRF-Mac.command`** in the extracted folder. The first start downloads what it needs, then the viewer opens in your browser.
+3. Keep the Terminal window open while you use the app. Close it to stop.
+
+If macOS won't open the file, that is because it came from the internet. If you trust this download, open **System Settings > Privacy & Security** and click **Open Anyway**.
+
+You can also start it from Terminal in that folder with `bash Atmos-WRF-Mac.command`. Add `--chase` to open straight into chase mode, or `--help` for the other options.
+
+`bash Atmos-WRF-Mac.command --gpu` runs the model on the Mac's GPU instead. This is new and still being tested.
+
+What works: the viewer, storms from soundings (with fronts, terrain, fire and hurricanes), ERA5 files and HRRR weather, and chase mode, with its internet link for friends. What doesn't yet:
+
+- The model runs on the processor unless you start it with `--gpu`. Chase mode's graphics always use the GPU.
+- Physics suites aren't used. A run takes the built-in core instead.
+- TEMPO microphysics can't start on a Mac. The menu leaves it out, and a setup from another computer that uses it runs Milbrandt-Yau instead.
+- WSM7 (only in old saved setups) can't run on a Mac's GPU. With `--gpu` the processor runs its main part.
+
+Setup puts everything in the folder's `runtime`, so a new copy in another folder downloads it again.
+
 ### Snow and wildfires (test)
 
 In the **Fire** tab, press **Pyrocumulus**, **Crown fire** or **Set up a fire-weather run**, then **Launch run**. The **Snow** tab does the same for lake-effect snow and blizzards. Both are off unless you turn them on. For looking and learning only: never use them to decide anything about a real fire or storm. The [changelog](CHANGELOG.md) lists the limits.
 
 ## Update
 
-`Atmos-WRF.cmd`, `Chase-Test.cmd` and, on Linux, `Atmos-WRF-AMD.sh` check GitHub for a newer release each time they start, and install it before the app opens. The download is about 60 MB. If you are offline or the update fails, the version you have starts as usual.
+`Atmos-WRF.cmd`, `Chase-Test.cmd`, `Atmos-WRF-AMD.sh` (Linux) and `Atmos-WRF-Mac.command` (Mac) check GitHub for a newer release each time they start, and install it before the app opens. The download is about 60 MB. If you are offline or the update fails, the version you have starts as usual. A Mac skips releases that don't have the Mac launcher.
 
 Your saved runs, setups, imported soundings and ERA5 files are kept. Changes you made to the app's own files are not: the replaced version stays in `.update\previous` until the next update.
 
 To switch updates off, set the environment variable `ARHTMODELVIEWER_NO_UPDATE` to `1`. A folder made with `git clone` never updates itself.
 
-Version 3.5 and older can't update themselves. Download the new version once and extract it to a new folder. Versions share one install, so only what changed is downloaded. Your saved runs stay in the old version's `output` folder.
+Version 3.5 and older can't update themselves. Download the new version once and extract it to a new folder. Except on a Mac, versions share one install, so only what changed is downloaded. Your saved runs stay in the old version's `output` folder.
 
 ## If something goes wrong
 

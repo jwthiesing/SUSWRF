@@ -113,3 +113,16 @@ def getLastError() -> int:
 
 def deviceCanAccessPeer(a, b) -> int:
     return 0
+
+
+cudaDevAttrMaxSharedMemoryPerBlockOptin = 97
+cudaDevAttrSingleToDoublePrecisionPerfRatio = 87
+
+
+def deviceGetAttribute(attribute: int, device: int = 0) -> int:
+    """What ArWen asks of a card this way: the shared memory a kernel may have, and how much faster it is in single precision."""
+    from arhtmodelviewer.cpu.kernels import DEFAULT_ATTRIBUTES
+    known = {97: DEFAULT_ATTRIBUTES["max_dynamic_shared_size_bytes"], 87: 2}
+    if attribute not in known:
+        raise CUDARuntimeError(1)
+    return known[attribute]

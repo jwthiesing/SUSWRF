@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import os
 import time
 
 BATCH_SIDES = False       # (measured slower on a real dryline run, 2026-11-19: off) a boundary frame's four sides' air masses in one call each (environment.airmass_sides)
 STRIP_AIR = True          # a re-fit's new patch: the air masses worked out only on the newly covered strip (new_state keep)
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -128,35 +130,72 @@ class PhysicsOptions:
     soil_type: int = 6              # STATSGO category (6 = loam)
 
 
-# Every microphysics scheme ArWen (gpuwm 2.9.2) runs, by WRF number.
+# Every microphysics scheme ArWen (gpuwm 2.9.2) runs, by WRF number and by its name in the WRF Users' Guide (its physics page, "Microphysics Option
+# Details and References"); 106 and 900 are not in there.
 MICROPHYSICS = {
-    1: "Kessler (warm rain)",
+    1: "Kessler",
     2: "Purdue Lin",
-    3: "WSM3",
-    4: "WSM5",
-    5: "Ferrier-Aligo",
-    6: "WSM6",
-    8: "Thompson",
-    9: "Milbrandt-Yau 2-moment (best without tables)",
-    10: "Morrison 2-moment (recommended)",
-    16: "WDM6",
-    18: "NSSL 2-moment (very slow: ~15x; may set off stray cells)",
-    24: "WSM7 (hail)",
-    28: "Thompson aerosol-aware",
-    38: "Thompson scheme with 2-moment graupel/hail",
-    50: "P3 1-ice category, 1-moment cloud water",
-    51: "P3 1-ice category plus double-moment cloud water",
-    52: "P3 2-ice categories plus double-moment cloud water",
-    53: "P3 1-ice category, 3-moment ice, plus double-moment cloud water",
-    55: "Jensen-ISHMAEL (Ice-Spheroids Habit Model with Aspect-ratio Evolution) scheme",
+    3: "WRF Single-moment 3-class (WSM3)",
+    4: "WRF Single-moment 5-class (WSM5)",
+    5: "Ferrier Eta",
+    6: "WRF Single-moment 6-class (WSM6)",
+    8: "Thompson et al.",
+    9: "Milbrandt-Yau Double-moment 7-class",
+    10: "Morrison Double-moment",
+    16: "WRF Double-moment 6-class (WDM6)",
+    18: "NSSL 2-moment scheme with hail and CCN prediction",
+    24: "WRF Single-moment 7-class (WSM7)",
+    28: "Thompson Aerosol-aware",
+    38: "Thompson Hail/Graupel/Aerosol",
+    50: "Morrison and Milbrandt Predicted Particle Property (P3)",
+    51: "Morrison and Milbrandt Predicted Particle Property (P3-nc)",
+    52: "Morrison and Milbrandt Predicted Particle Property (P3-2ice)",
+    53: "Morrison and Milbrandt Predicted Particle Property (P3-3moment)",
+    55: "Jensen ISHMAEL",
     106: "WSM6R (revised WSM6)",
-    900: "TEMPO (double precision: very slow on this GPU)",
+    900: "TEMPO",
+}
+#: What the menu adds after a name.
+MP_REMARKS = {
+    9: "best without tables",
+    10: "recommended",
+    18: "very slow: ~15x; may set off stray cells",
+    900: "double precision: very slow on this GPU",
 }
 # What the page offers: the current research-grade two-moment schemes, best first.  The single-moment and
 # older schemes (Kessler, Lin, WSM3/5/6/6R/7, WDM6, Ferrier-Aligo) are left out as obsolete for storm-scale
 # work.  NSSL is offered last, labelled slow: in this model it set off spurious cells across the domain and
 # ran 15x slower (docs/PROGRESS.md, 2026-10-24).  A saved setup with one of the others still runs it.
 MICROPHYSICS_MENU = (8, 9, 10, 18, 28, 38, 50, 51, 52, 53, 55, 900)
+#: What a Mac cannot start: TEMPO's tables and library are not planned there.  P3's (50-53) are made by p3_mac.py.
+#: Jensen-ISHMAEL (55) runs where its tables are (wrf_tables_mac.py); those of 38 are made when a run first asks for them (sim._hail_tables).
+MP_NOT_ON_MAC = (900,)
+#: Whose main kernel Apple's GPU language refuses (pointers of two kinds in one expression): the processor runs it.
+MP_NOT_ON_METAL = (24,)
+
+
+def mp_not_on_this_mac() -> tuple:
+    root = Path(os.environ.get("GPUWM_ISHMAEL_TABLE_ROOT", ""))
+    return MP_NOT_ON_MAC + (() if root.is_dir() and len(list(root.glob("ishmael-*.bin"))) == 3 else (55,))
+
+
+def microphysics_menu(mac: bool) -> tuple[list, list]:
+    """What the page offers on this machine, and the schemes only a saved setup still has: [{id, label}].  A Mac's menu leaves out what cannot
+    start there; a setup made elsewhere that has one runs Milbrandt-Yau (sim._microphysics), and its label says so."""
+    without = mp_not_on_this_mac() if mac else ()
+
+    def label(k):
+        if k in without:
+            return f"{MICROPHYSICS[k]} - not on a Mac: runs Milbrandt-Yau"
+        if mac and k in MP_NOT_ON_METAL:
+            return f"{MICROPHYSICS[k]} - cannot run on a Mac's GPU, only its processor"
+        if mac and k == 18:                       # (measured on a Mac's GPU: 1.4 times a step with Milbrandt-Yau, not 15)
+            return f"{MICROPHYSICS[k]} (slower: ~1.4x; may set off stray cells)"
+        return MICROPHYSICS[k] + (f" ({MP_REMARKS[k]})" if k in MP_REMARKS else "")
+    menu = [k for k in MICROPHYSICS_MENU if k not in without]
+    return ([{"id": k, "label": label(k)} for k in menu],
+            [{"id": k, "label": label(k)} for k in MICROPHYSICS if k not in menu])
+
 # The default physics: the classic WRF CONUS suite (Thompson + YSU + MM5 surface layer + Noah + RRTMG).  In
 # side-by-side 100-min runs of a classic supercell (2026-10-24) it kept the most realistic cold pools (RFD
 # -3.6 to -4.3 K, FFD ~-3 K, as observed in tornadic supercells; the idealized core's RFD reached -8 K), a
@@ -345,9 +384,9 @@ class Environment:
     def needs_driver(self, cfg) -> bool:
         """gpuwm's persistent physics driver is needed by a suite's PBL / surface /
         radiation, by WDM6 and NSSL (they keep state in it), and by Thompson
-        aerosol-aware and TEMPO (it initializes their aerosols)."""
+        aerosol-aware, its graupel / hail form and TEMPO (it initializes their aerosols)."""
         from gpuwm.core.physics_inventory import physics_enabled
-        return bool(physics_enabled(cfg) or int(cfg.mp_physics) in (16, 18, 28, 900))
+        return bool(physics_enabled(cfg) or int(cfg.mp_physics) in (16, 18, 28, 38, 900))
 
     def attach_physics(self, s, cfg, rect=None) -> None:
         """gpuwm's physics driver for a state: uniform land (the sounding's surface
@@ -362,20 +401,23 @@ class Environment:
             lat, lon = self.latlon(X, Y)
         else:
             lat, lon = np.full((ny, nx), ph.latitude), np.full((ny, nx), self.longitude)
+        import datetime as _dt
         t0 = self.surface_temperature()
         kw = dict(landmask=1.0, tsk=t0, soil_temperature=t0 - 2.0, soil_moisture=ph.soil_moisture,
                   ivgtyp=ph.landuse, isltyp=ph.soil_type, vegfra=ph.vegetation, tmn=t0 - 6.0)
         if not cfg.ra_lw_physics:
             kw["glw"] = DECLARED_CONSTANT_GLW_WM2
         if cfg.ra_lw_physics or cfg.ra_sw_physics:
-            import datetime as _dt
             start = self.start_time or _dt.datetime(2011, 4, 27, 18, tzinfo=_dt.timezone.utc)
             kw.update(radiation_start_time=start, radiation_latitude=np.asarray(lat, dtype=np.float64),
                       radiation_longitude=np.asarray(lon, dtype=np.float64))
             if cfg.sf_surface_physics == 4:
                 kw.update(noahmp_start_time=start, noahmp_latitude=np.asarray(lat, dtype=np.float64),
                           noahmp_longitude=np.asarray(lon, dtype=np.float64))
+        from . import aerosols
+        aerosols.start(s, lat, lon, (self.start_time or _dt.datetime(2011, 4, 27, 18)).strftime("%Y-%m-%d"), float(cfg.dx))
         drv = initialize_physics(s, cfg, **kw)
+        aerosols.keep_edges(s)
         if getattr(s, "physics", None) is None:
             s.physics = drv
         if SKIP_UNREAD:

@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from . import PROJECT, __version__
@@ -236,4 +237,4 @@ def reveal(name: str | None = None) -> None:
         else:
             os.startfile(SETUPS)                     # noqa: S606 - our own folder
     else:
-        subprocess.Popen(["xdg-open", str(SETUPS)])
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(SETUPS)])

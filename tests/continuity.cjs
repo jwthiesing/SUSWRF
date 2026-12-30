@@ -13,7 +13,7 @@ const c = {
   gl:{createTexture:()=>({})}, performance:{now:()=>now}, head:null, box:null, loadSeq:0, volData:null,
   volA:{},volB:{},volTex:{},lightA:{},lightB:{},lightTex:{},windA:{},windB:{},
   insA:slots(),insB:slots(),insTex:slots(),wInsA:slots(),wInsB:slots(),dsim:{slot:slots()},
-  hasWind:false,NEST_EASE:1,BASE_TEX:0,SWIRL:0,flowEpoch:0,gMap:null,WARP_MAX:240,OVERRUN:1.75,SHARE_END:0.8,shareOf:f=>Math.min(1,Math.max(0,f)/0.8),MIX_MAIN:125,MIX_INS:50,
+  perf:{slow:false},hasWind:false,NEST_EASE:1,BASE_TEX:0,SWIRL:0,flowEpoch:0,gMap:null,WARP_MAX:240,OVERRUN:1.75,SHARE_END:0.8,shareOf:f=>Math.min(1,Math.max(0,f)/0.8),MIX_MAIN:125,MIX_INS:50,
   mixSt:{dirty:false,tB:null,tMain:null,tIns:null,fIns:0,fMain:0,insBlend:[],insWarp:[],insBoxA:[],wBoxA:[],wBoxB:[],insVel:[],tSrcIns:[],tWindIns:[]},
   unpack:header=>({header,data:new Uint8Array(4000)}), dustVolume(){}, buildLight(){c.mixSt.lightB=c.loadSeq;return false;},
   alloc3D(t,fmt,nx,ny,nz){t.dims=[nx,ny,nz];}, mixInto(){}, composed:[], composeInto(t,g){t.dims=[g.nx,g.ny,g.nz];c.composed.push([t,g]);}, fadeTex:[],
@@ -42,7 +42,7 @@ assert.equal(m.insBlend[0],true);
 assert.equal(m.tWindIns[0],20);
 assert.equal(m.insWarp[1],true);
 assert.equal(new Set(c.insA).size,4);
-c.advance();
+c.advance(); c.advance(); c.advance(); c.advance();
 now=70; c.advance();
 assert.equal(m.tMain,10);
 assert.equal(m.tIns,10.7);
@@ -61,7 +61,7 @@ const h=c.head.insets;
 assert.deepEqual(Array.from(h,q=>[q.dx,!!q.ghost]),[[37,true],[75,false]]);
 assert.equal(c.composed.at(-1)[0],c.insB[0]);
 assert.equal(m.insWarp[1],true);
-c.advance();
+c.advance(); c.advance(); c.advance(); c.advance();
 now=155+900; c.advance(); now+=60; c.advance(); now+=60; c.advance();
 const rawVol=c.volB, rawIns=c.insB[1], shown=c.volTex;
 upload(40,[inset(75)]);
@@ -76,7 +76,7 @@ c.setVolume([0,0,1,1],{t:50,insets:[],channels:2,wind:{dims:[1,1,1]},nx:3,ny:3,n
 assert.equal(m.dur,1000); assert.equal(m.warp,true);
 assert.deepEqual([m.dims.nx,m.dims.ny,m.dims.nz],[4,4,4]);
 assert.deepEqual(Array.from(c.volA.dims),[4,4,4]);
-c.advance();
+c.advance(); c.advance(); c.advance(); c.advance();
 // a packet older than the picture (carried on past a late one): time goes on, slower
 now+=1700; c.advance(); now+=130; c.advance();
 const at=Math.max(m.tMain,m.tIns); assert(at>55);
@@ -84,10 +84,10 @@ upload(52,[inset(75)]);
 assert.equal(m.warp,true); assert(m.tT>at && m.tT<at+1,'forward and slow'); assert.equal(m.tB,52);
 upload(53,[inset(75)]);
 assert.equal(m.dur,0,'never mix from an undrawn frame');
-c.advance();
+c.advance(); c.advance(); c.advance(); c.advance();
 upload(5,[inset(75)]);
 assert.equal(m.dur,0,'seek backwards');
-c.advance();
+c.advance(); c.advance(); c.advance(); c.advance();
 upload(6,[inset(75,2000)]);
 assert.deepEqual(Array.from(c.head.insets,q=>!!q.ghost),[false,true],'two different vortices: one fades in, one out');
 assert.equal(c.dsim.slot[0].a,null);

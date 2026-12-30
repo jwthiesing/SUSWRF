@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import struct
+import sys
 
 log = logging.getLogger(__name__)
 
@@ -33,9 +34,23 @@ def fast_ids(cpus: list[tuple[int, int]]) -> list[int]:
     return [i for i, c in cpus if c == max(classes)] if len(classes) > 1 else []
 
 
+def _mac_fast() -> int:
+    """macOS picks cores by a thread's quality of service: this one's at the top (the slow cores are for the rest)."""
+    try:
+        import ctypes as C
+        return 0 if C.CDLL(None).pthread_set_qos_class_self_np(C.c_uint(0x21), C.c_int(0)) else (os.cpu_count() or 1)
+    except Exception as exc:                 # noqa: BLE001 - never worth the run
+        log.warning("fast CPU cores not selected: %s", exc)
+        return 0
+
+
 def prefer_fast() -> int:
     """The calling thread on the fast cores: how many logical CPUs that is, 0 when nothing was changed."""
-    if os.name != "nt" or os.environ.get("ARHT_ANY_CORES") == "1":
+    if os.environ.get("ARHT_ANY_CORES") == "1":
+        return 0
+    if sys.platform == "darwin":
+        return _mac_fast()
+    if os.name != "nt":
         return 0
     try:
         import ctypes as C

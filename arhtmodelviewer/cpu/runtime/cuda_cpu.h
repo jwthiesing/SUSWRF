@@ -24,12 +24,37 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#if defined(__x86_64__) || defined(_M_X64)
 #include <xmmintrin.h>
+#endif
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 
 // what NVRTC defines for device code (after the C++ library headers, which must not see them)
 #define __CUDACC__ 1
 #define __CUDACC_RTC__ 1
 #define __CUDA_ARCH__ 860
+
+// ------------------------------------------------------------------ the processor's own parts
+// Flush-to-zero like NVRTC's -ftz: __cc_ftz(on) sets it for this thread and returns the state __cc_ftz_restore takes.
+#if defined(__aarch64__)
+typedef unsigned long long __cc_fpstate;
+static inline void __cc_ftz_restore(__cc_fpstate s) { __asm__ volatile("msr fpcr, %0" : : "r"(s)); }
+static inline __cc_fpstate __cc_ftz(bool on) {
+    __cc_fpstate s; __asm__ volatile("mrs %0, fpcr" : "=r"(s));
+    __cc_ftz_restore(on ? (s | (1ull << 24)) : (s & ~(1ull << 24)));      // FPCR.FZ: subnormal inputs and results are 0
+    return s;
+}
+#else
+typedef unsigned __cc_fpstate;
+static inline void __cc_ftz_restore(__cc_fpstate s) { _mm_setcsr(s); }
+static inline __cc_fpstate __cc_ftz(bool on) {
+    __cc_fpstate s = _mm_getcsr();
+    _mm_setcsr(on ? (s | 0x8040u) : (s & ~0x8040u));
+    return s;
+}
+#endif
 
 // ------------------------------------------------------------------ qualifiers
 #define __global__
@@ -124,7 +149,10 @@ static inline double __drcp_rn(double a) { return 1.0 / a; }
 static inline double __dsqrt_rn(double a) { return std::sqrt(a); }
 static inline double __fma_rn(double a, double b, double c) { return std::fma(a, b, c); }
 static inline float __expf(float x) { return std::exp(x); }
+#ifndef __APPLE__                              // (macOS's math.h has these two under the same names)
 static inline float __exp10f(float x) { return std::pow(10.0f, x); }
+static inline void __sincosf(float x, float* s, float* c) { *s = std::sin(x); *c = std::cos(x); }
+#endif
 static inline float __logf(float x) { return std::log(x); }
 static inline float __log2f(float x) { return std::log2(x); }
 static inline float __log10f(float x) { return std::log10(x); }
@@ -132,7 +160,6 @@ static inline float __powf(float a, float b) { return std::pow(a, b); }
 static inline float __sinf(float x) { return std::sin(x); }
 static inline float __cosf(float x) { return std::cos(x); }
 static inline float __tanf(float x) { return std::tan(x); }
-static inline void __sincosf(float x, float* s, float* c) { *s = std::sin(x); *c = std::cos(x); }
 static inline float __saturatef(float x) { return x < 0.f ? 0.f : (x > 1.f ? 1.f : x); }
 static inline float rsqrtf(float x) { return 1.0f / std::sqrt(x); }
 static inline double rsqrt(double x) { return 1.0 / std::sqrt(x); }
@@ -216,7 +243,9 @@ static inline unsigned atomicInc(unsigned* p, unsigned lim) {
 }
 
 // ------------------------------------------------------------------ block execution, barriers, warps
-// Fibers (Win32): declared here instead of including <windows.h>, whose macros would collide
+// Fibers: Windows' own, or the few lines of assembly below on 64-bit ARM.
+#ifdef _WIN32
+// (Win32) declared here instead of including <windows.h>, whose macros would collide
 // with kernel code.
 extern "C" __declspec(dllimport) void* __stdcall ConvertThreadToFiber(void*);
 extern "C" __declspec(dllimport) void* __stdcall CreateFiberEx(size_t, size_t, unsigned long, void (__stdcall*)(void*), void*);
@@ -224,6 +253,46 @@ extern "C" __declspec(dllimport) void __stdcall SwitchToFiber(void*);
 extern "C" __declspec(dllimport) int __stdcall IsThreadAFiber(void);
 // GetCurrentFiber is an inline in winnt.h: the TEB's FiberData on x64
 static inline void* __cc_current_fiber() { void* f; __asm__ volatile("movq %%gs:0x20, %0" : "=r"(f)); return f; }
+#define __CC_FIBER_CALL __stdcall
+static inline void* __cc_fiber_self() { return IsThreadAFiber() ? __cc_current_fiber() : ConvertThreadToFiber(nullptr); }
+static inline void* __cc_fiber_new(size_t stack, void (__stdcall* fn)(void*)) { return CreateFiberEx(64 * 1024, stack, 0, fn, nullptr); }
+static inline void __cc_fiber_switch(void*, void* to) { SwitchToFiber(to); }
+#elif defined(__aarch64__)
+#define __CC_FIBER_CALL
+struct __cc_fiber { void* sp; };
+// What a call must keep (AAPCS64): x19-x30, d8-d15, on the stack that is left; then the other stack.  FPCR is the
+// thread's and the same for a whole launch.
+__attribute__((naked, noinline)) static void __cc_swap(void** /*from*/, void* /*to*/) {
+    __asm__(
+        "sub sp, sp, #160\n"
+        "stp x19, x20, [sp, #0]\n  stp x21, x22, [sp, #16]\n  stp x23, x24, [sp, #32]\n"
+        "stp x25, x26, [sp, #48]\n stp x27, x28, [sp, #64]\n  stp x29, x30, [sp, #80]\n"
+        "stp d8, d9, [sp, #96]\n   stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n"
+        "mov x9, sp\n str x9, [x0]\n mov sp, x1\n"
+        "ldp x19, x20, [sp, #0]\n  ldp x21, x22, [sp, #16]\n  ldp x23, x24, [sp, #32]\n"
+        "ldp x25, x26, [sp, #48]\n ldp x27, x28, [sp, #64]\n  ldp x29, x30, [sp, #80]\n"
+        "ldp d8, d9, [sp, #96]\n   ldp d10, d11, [sp, #112]\n ldp d12, d13, [sp, #128]\n ldp d14, d15, [sp, #144]\n"
+        "add sp, sp, #160\n ret\n");
+}
+__attribute__((naked, noinline)) static void __cc_fiber_entry() { __asm__("mov x0, x20\n blr x19\n brk #1\n"); }
+thread_local __cc_fiber __cc_thread_fiber;
+static inline void* __cc_fiber_self() { return &__cc_thread_fiber; }
+static inline void* __cc_fiber_new(size_t stack, void (*fn)(void*)) {
+    const size_t guard = 16384;                // (one page on Apple silicon: running off the stack faults at once)
+    char* m = (char*)mmap(nullptr, stack + guard, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (m == (char*)MAP_FAILED) return nullptr;
+    mprotect(m, guard, PROT_NONE);
+    void** sp = (void**)(m + guard + stack - 160);
+    std::memset(sp, 0, 160);
+    sp[0] = (void*)fn;                         // x19: called with x20 = null
+    sp[11] = (void*)&__cc_fiber_entry;         // x30: where the first switch returns to
+    __cc_fiber* f = new __cc_fiber{sp};
+    return f;
+}
+static inline void __cc_fiber_switch(void* from, void* to) { __cc_swap(&((__cc_fiber*)from)->sp, ((__cc_fiber*)to)->sp); }
+#else
+#error "the CPU backend has no fibers for this system: Windows on x64, or 64-bit ARM"
+#endif
 
 enum : unsigned char { __CC_RUN = 0, __CC_WAIT = 1, __CC_DONE = 2 };
 
@@ -244,11 +313,11 @@ std::atomic<int> __cc_error{0};                         // 1: a block-synchronis
 
 static inline void* __cc_dyn_smem() { return __cc_smem.data(); }
 
-static void __stdcall __cc_fiber_main(void*) {
+static void __CC_FIBER_CALL __cc_fiber_main(void*) {
     for (;;) {
         __cc_bs.body(__cc_bs.args);
         __cc_bs.status[__cc_bs.cur] = __CC_DONE;
-        SwitchToFiber(__cc_bs.scheduler);
+        __cc_fiber_switch(__cc_bs.fibers[__cc_bs.cur], __cc_bs.scheduler);
     }
 }
 
@@ -258,7 +327,7 @@ static inline void __cc_barrier() {
         return;
     }
     __cc_bs.status[__cc_bs.cur] = __CC_WAIT;
-    SwitchToFiber(__cc_bs.scheduler);
+    __cc_fiber_switch(__cc_bs.fibers[__cc_bs.cur], __cc_bs.scheduler);
 }
 static inline void __syncthreads() { __cc_barrier(); }
 static inline void __syncwarp(unsigned = 0xffffffffu) { __cc_barrier(); }
@@ -342,6 +411,7 @@ struct __cc_launch_t {
     unsigned long long shmem;
     void (*parallel)(long long, void (*)(void*, long long, long long, int), void*, long long);
     int ftz;
+    int threads;                               // the pool's size
 };
 
 template <class Sig> struct __cc_sig;
@@ -353,18 +423,47 @@ template <class... CcA> struct __cc_sig<void (*)(CcA...)> {
     static constexpr size_t n = sizeof...(CcA);
 };
 
+// Kernels whose text kernels.py gave the indices as parameters (__CC_IDX, not on Windows): they hide the thread-locals of the
+// same names, whose every read is a function call on macOS, and with them a row of threads is a loop clang can vectorise.
+#define __CC_IDX const uint3 threadIdx, const uint3 blockIdx, const dim3 blockDim, const dim3 gridDim,
+template <class Sig> struct __cc_isig { static constexpr bool indexed = false; };
+template <class... CcA> struct __cc_isig<void (*)(uint3, uint3, dim3, dim3, CcA...)> {
+    static constexpr bool indexed = true;
+    static constexpr size_t n = sizeof...(CcA);
+    template <auto CcF, bool CcTls>
+    static void row(unsigned x0, unsigned x1, unsigned y, unsigned z, uint3 bi, dim3 b, dim3 g, CcA... a) {
+        for (unsigned x = x0; x < x1; ++x) {
+            if constexpr (CcTls) threadIdx = {x, y, z};
+            [[clang::always_inline]] CcF(uint3{x, y, z}, bi, b, g, a...);
+        }
+    }
+    template <auto CcF, bool CcTls, size_t... CcI>
+    static void rows(void* const* a, unsigned x0, unsigned x1, uint3 bi, dim3 b, dim3 g, std::index_sequence<CcI...>) {
+        for (unsigned z = 0; z < b.z; ++z)
+            for (unsigned y = 0; y < b.y; ++y) row<CcF, CcTls>(x0, x1, y, z, bi, b, g, *reinterpret_cast<std::remove_cv_t<CcA>*>(a[CcI])...);
+    }
+    template <auto CcF, size_t... CcI>
+    static void one(void* const* a, std::index_sequence<CcI...>) {
+        CcF(threadIdx, blockIdx, blockDim, gridDim, *reinterpret_cast<std::remove_cv_t<CcA>*>(a[CcI])...);
+    }
+};
+
 template <auto CcF> static void __cc_body(void* const* a) {
-    using S = __cc_sig<decltype(CcF)>;
-    S::template call<CcF>(a, std::make_index_sequence<S::n>{});
+    using X = __cc_isig<decltype(CcF)>;
+    if constexpr (X::indexed) X::template one<CcF>(a, std::make_index_sequence<X::n>{});
+    else {
+        using S = __cc_sig<decltype(CcF)>;
+        S::template call<CcF>(a, std::make_index_sequence<S::n>{});
+    }
 }
 
 static void __cc_run_block_fibers(unsigned nthr) {
     __cc_block_state& S = __cc_bs;
     if (!S.scheduler) {
-        S.scheduler = IsThreadAFiber() ? __cc_current_fiber() : ConvertThreadToFiber(nullptr);
+        S.scheduler = __cc_fiber_self();
     }
     while (S.fibers.size() < nthr) {
-        void* f = CreateFiberEx(64 * 1024, 1024 * 1024, 0, __cc_fiber_main, nullptr);
+        void* f = __cc_fiber_new(1024 * 1024, __cc_fiber_main);
         if (!f) { std::fprintf(stderr, "cudacpu: cannot create a fiber\n"); std::abort(); }
         S.fibers.push_back(f);
     }
@@ -376,7 +475,7 @@ static void __cc_run_block_fibers(unsigned nthr) {
             if (S.status[t] != __CC_RUN) continue;
             S.cur = t;
             threadIdx = S.index[t];
-            SwitchToFiber(S.fibers[t]);
+            __cc_fiber_switch(S.scheduler, S.fibers[t]);
             if (S.status[t] == __CC_DONE) --left;
         }
         for (unsigned t = 0; t < nthr; ++t)
@@ -387,8 +486,7 @@ static void __cc_run_block_fibers(unsigned nthr) {
 template <auto CcF, bool CcFib>
 static void __cc_blocks(void* vctx, long long b0, long long b1, int) {
     const __cc_launch_t* L = (const __cc_launch_t*)vctx;
-    const unsigned csr = _mm_getcsr();
-    _mm_setcsr(L->ftz ? (csr | 0x8040u) : (csr & ~0x8040u));     // flush/denormals-are-zero like NVRTC's -ftz
+    const __cc_fpstate fp = __cc_ftz(L->ftz);
     const dim3 g{L->grid[0], L->grid[1], L->grid[2]}, b{L->block[0], L->block[1], L->block[2]};
     gridDim = g;
     blockDim = b;
@@ -417,7 +515,7 @@ static void __cc_blocks(void* vctx, long long b0, long long b1, int) {
         }
     }
     if (CcFib) __cc_bs.fibered = false;
-    _mm_setcsr(csr);
+    __cc_ftz_restore(fp);
 }
 
 template <auto CcF, bool CcFib>
@@ -435,6 +533,69 @@ static int __cc_launch(const __cc_launch_t* L) {
 
 #define CUDACPU_EXPORT(name, fib) \
     extern "C" __declspec(dllexport) int __cc_launch_##name(const __cc_launch_t* L) { return __cc_launch<&name, fib>(L); }
+
+#ifndef _WIN32
+// The launch outside Windows: how many threads a launch is worth goes by what the kernel's threads cost the last time (a
+// thread may be one cell or a column of fifty levels), and a launch of few blocks is cut into slices of 32 threads.
+#include <chrono>
+static inline long long __cc_now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+struct __cc_job { const __cc_launch_t* L; unsigned slices; std::atomic<long long> spent; };
+
+template <auto CcF, bool CcFib, bool CcTls>
+static void __cc_slices(void* vjob, long long u0, long long u1, int w) {
+    using X = __cc_isig<decltype(CcF)>;
+    __cc_job* J = (__cc_job*)vjob;
+    const __cc_launch_t* L = J->L;
+    const long long t0 = __cc_now();
+    if constexpr (CcFib || !X::indexed) {
+        __cc_blocks<CcF, CcFib>((void*)L, u0, u1, w);
+    } else {
+        const __cc_fpstate fp = __cc_ftz(L->ftz);
+        const dim3 g{L->grid[0], L->grid[1], L->grid[2]}, b{L->block[0], L->block[1], L->block[2]};
+        gridDim = g;
+        blockDim = b;
+        if (__cc_smem.size() < L->shmem) __cc_smem.resize(L->shmem);
+        for (long long u = u0; u < u1; ++u) {
+            const long long bi = u / J->slices;
+            const unsigned s = (unsigned)(u % J->slices), x0 = J->slices > 1 ? s * 32 : 0, x1 = J->slices > 1 ? std::min(x0 + 32, b.x) : b.x;
+            const uint3 at{(unsigned)(bi % g.x), (unsigned)((bi / g.x) % g.y), (unsigned)(bi / ((long long)g.x * g.y))};
+            blockIdx = at;
+            X::template rows<CcF, CcTls>(L->args, x0, x1, at, b, g, std::make_index_sequence<X::n>{});
+        }
+        __cc_ftz_restore(fp);
+    }
+    J->spent.fetch_add(__cc_now() - t0, std::memory_order_relaxed);
+}
+
+template <auto CcF, bool CcFib, bool CcTls>
+static int __cc_launch_timed(const __cc_launch_t* L) {
+    static std::atomic<float> cost{-1.0f};     // nanoseconds of one CUDA thread
+    const long long nblocks = (long long)L->grid[0] * L->grid[1] * L->grid[2];
+    const long long nthr = (long long)L->block[0] * L->block[1] * L->block[2];
+    if (nblocks <= 0 || nthr <= 0) return 0;
+    __cc_error.store(0);
+    const float known = cost.load(std::memory_order_relaxed), each = known < 0 ? 5.0f : known;
+    const double total = (double)each * nblocks * nthr;
+    __cc_job J{L, 1, {0}};
+    if (total < 15000.0 || !L->parallel || L->threads < 2) {
+        __cc_slices<CcF, CcFib, CcTls>(&J, 0, nblocks, 0);
+    } else {
+        if constexpr (!CcFib && __cc_isig<decltype(CcF)>::indexed)
+            if (nblocks < 4LL * L->threads && L->block[0] > 32) J.slices = (L->block[0] + 31) / 32;
+        const long long units = nblocks * J.slices;
+        const double unit = total / units;     // chunks of 4 microseconds or more, about eight for each thread
+        const long long grain = std::max({1LL, (long long)(4000.0 / std::max(unit, 1.0)), units / (8LL * L->threads)});
+        L->parallel(units, &__cc_slices<CcF, CcFib, CcTls>, &J, grain);
+    }
+    const float seen = (float)((double)J.spent.load() / ((double)nblocks * nthr));
+    cost.store(known < 0 ? seen : 0.5f * (known + seen), std::memory_order_relaxed);
+    return __cc_error.load();
+}
+#define CUDACPU_EXPORT_TIMED(name, fib, tls) \
+    extern "C" __declspec(dllexport) int __cc_launch_##name(const __cc_launch_t* L) { return __cc_launch_timed<&name, fib, tls>(L); }
+#endif
 
 // The CuPy-style ElementwiseKernel body (kernels.py writes the loop): raw arrays index by the
 // element's C-order position.

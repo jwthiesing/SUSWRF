@@ -113,7 +113,7 @@ extern "C" __global__ void stage(const float* p0, const float* p, float* o, floa
         H = fminf(H, 6.0f);
         // into the crowns, if the head is hot enough (firefuel.crown); all of the front then goes in proportion.  (Each part by
         // its own test pinches the head to a point that lags the rate, as the wind along the normal does)
-        const float* G = Q + 4 * can[n];
+        const float* G = Q + (crown ? 4 * can[n] : 0);           // (without crowns ``can`` is no canopy: past Q's end)
         float E = crown && can[n] ? tab(T, 3, k, mc[n], nm, dm, nk) * K[6] : 0.0f, up = 1.0f;
         if (H * E > G[0]) {
             float Rc = H + SHARE(H) * fmaxf(fminf(G[3] * powf(W, 0.9f) * expf(-17.0f * mc[n]), 6.0f) - H, 0.0f);

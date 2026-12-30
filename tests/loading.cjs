@@ -10,7 +10,7 @@ const cv={clientWidth:1440,clientHeight:900,width:1440,height:900};
 const frame=src.slice(src.indexOf('    const dyn = budget(view)'),src.indexOf('    if (!head || !box) { gl.viewport'));
 const condition=src.match(/if \((previous && .*keep > 0)\)/)[1];
 function canBlend(scale,gfx,fresh,keep=.3){
- const e={keep,view:{scale:1,res:0,gfx,blend:.3},cv,budget:()=>scale,window:{},gl:{isContextLost:()=>false},bl:{on:true,outProg:true,fresh},historyReady:true,bloom:gfx};
+ const e={keep,perf:{slow:false},view:{scale:1,res:0,gfx,blend:.3},cv,budget:()=>scale,window:{},gl:{isContextLost:()=>false},bl:{on:true,outProg:true,fresh},historyReady:true,bloom:gfx};
  return vm.runInNewContext('(()=>{'+frame+'return '+condition+'})()',e);
 }
 assert.equal(canBlend(.75,true,true),false);

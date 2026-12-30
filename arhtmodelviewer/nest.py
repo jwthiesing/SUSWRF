@@ -93,7 +93,16 @@ _OVERLAP = [False]
 NEST_TIMING_EVERY = 300.0
 # the hydrometeors a nest's edge frame takes from its parent (_parent_hydro): the boundary tables carry only qv
 HYDRO = ("qc", "qr", "qi", "qs", "qg", "qh", "nc", "nr", "ni", "ns", "ng", "nh")
+# what a scheme has beyond those (_species): NSSL's numbers and its graupel and hail volumes, P3's rime, ISHMAEL's shapes.  A mass passed on without
+# them gave particles of impossible size and density in a zoom; and
+# without its parent's aerosols a nest lost its own through its edges
 BASE_OF = {"thp": "thb", "php": "phb", "mup": "mub2d"}   # perturbation -> its base state (terrain: per column)
+
+
+def _species(state, names: tuple) -> tuple:
+    """``names``, and the other water species ``state`` transports."""
+    from gpuwm.core import moist
+    return names + tuple(n for n in moist._extra_water_species(state) if n not in names)
 
 
 class GridTerrain:
@@ -501,7 +510,8 @@ def _interp(a, jpos: np.ndarray, ipos: np.ndarray):
     import cupy as cp
     j0, j1, wj = _axis(jpos, a.shape[-2])
     i0, i1, wi = _axis(ipos, a.shape[-1])
-    if a.dtype == cp.float32 and FAST_INTERP and isinstance(a, cp.ndarray) and not getattr(cp, "__cpu_backend__", False):
+    if a.dtype == cp.float32 and FAST_INTERP and isinstance(a, cp.ndarray) and (
+            not getattr(cp, "__cpu_backend__", False) or getattr(cp, "__metal_backend__", False)):
         return _interp_one(a, j0, j1, wj, i0, i1, wi)
     if not cp.issubdtype(a.dtype, cp.floating):
         jj = cp.where(wj >= 0.5, j1, j0)
@@ -1875,7 +1885,7 @@ class Nests:
         jpos, ipos = self._positions(n.patch.rect, win, parent, False, False)
         jj, ii, _ = self._frame_cells(n)
         out = {}
-        for name in HYDRO:
+        for name in _species(parent.state, HYDRO):
             src, dst = getattr(parent.state, name, None), getattr(n.patch.state, name, None)
             if src is None or dst is None or src.ndim != 3:
                 continue
@@ -1936,7 +1946,7 @@ class Nests:
             self._feedback_levels(n, parent, I0, J0, NI, NJ, a0, b0)
             return
         terrain = _terrain_base(pst) and _terrain_base(nst)
-        for name in FEEDBACK:
+        for name in _species(pst, FEEDBACK):
             src, dst = getattr(nst, name, None), getattr(pst, name, None)
             if src is None or dst is None:
                 continue
@@ -1968,7 +1978,7 @@ class Nests:
         pst, nst = parent.state, n.patch.state
         terrain = _terrain_base(pst) and _terrain_base(nst)
         jb, ib = slice(b0, b0 + NJ * r), slice(a0, a0 + NI * r)
-        for name in FEEDBACK:
+        for name in _species(pst, FEEDBACK):
             src, dst = getattr(nst, name, None), getattr(pst, name, None)
             if src is None or dst is None:
                 continue

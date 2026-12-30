@@ -1,11 +1,12 @@
 <!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#000;overflow:hidden}</style>
 <canvas id="c"></canvas>
+<script type="importmap">{"imports":{"three":"/net/https%3A%2F%2Fcdn.jsdelivr.net%2Fnpm%2Fthree%400.170.0%2Fbuild%2Fthree.module.js"}}</script>
 <script src="/static/js/volume.js"></script><script src="/static/js/landscape.js"></script>
 <script src="/static/js/chase/carphys.js"></script><script src="/static/js/chase/carmesh.js"></script>
 <script src="/static/js/chase/stars.js"></script>
 <script src="/static/js/chase/testdrive-storm.js"></script>
 <script src="/static/js/chase/cloudmotion.js"></script><script src="/static/js/chase/cloudtemporal.js"></script>
-<script src="/static/js/chase/damage.js"></script><script src="/static/js/chase/render.js"></script><script src="/static/js/chase/priority.js"></script>
+<script src="/static/js/chase/damage.js"></script><script src="/static/js/chase/render.js"></script><script src="/static/js/chase/worldlink.js"></script><script src="/static/js/chase/priority.js"></script>
 <script>
 // Extended Chase GPU harness page (driven by tests/chase_gpu_temporal.py). The page reads its options from /config,
 // seeds Math.random, tallies WebGL allocations, drives one of several camera paths and reports once a second.
@@ -23,7 +24,8 @@ const SHOOT=CFG.capture; CFG.capture=false;
 // (3.4.10) the march's debug modes fall back to the ordinary picture when they do not compile or a name is wrong: that must end the run
 { const w=console.warn.bind(console); console.warn=(...a)=>{w(...a);const m=a.map(String).join(' ');if(m.startsWith('chase cloud debug'))send({error:m.slice(0,700)});}; }
 // --mature: the renderer's clock is the frame count, so blends, wind and history are the same frame for frame in every build
-const wall=performance.now.bind(performance); let virtual=1000;
+const wall=performance.now.bind(performance); let virtual=1000; globalThis.__wall=()=>wall()*(SIMV.on?SIMV.p:1);
+if(CFG.world){ const F=window.fetch.bind(window); window.fetch=(u,o)=>F(/^https:/.test(String(u))?'/net/'+encodeURIComponent(u):u,o); }
 if(CFG.mature) performance.now=()=>virtual;
 // a fixed seed for everything the page draws at random (rain streaks, debris, stars ...)
 (function(seed){let a=seed>>>0||1;Math.random=function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};})(CFG.seed);
@@ -76,6 +78,108 @@ let sceneName=null;
 const GPU={frame:[],scene:[], timerExt:!!ctx.getExtension('EXT_disjoint_timer_query_webgl2')};
 { const orig=ctx.getQueryParameter.bind(ctx);
   ctx.getQueryParameter=(q,p)=>{const v=orig(q,p); if(p===ctx.QUERY_RESULT&&typeof v==='number'&&!window.__sections) GPU.frame.push(v/1e6),GPU.scene.push(sceneName); return v;}; }
+// ---- --sim-macs: a weaker Mac playing, on the clock it would have.  Every frame is really drawn and waited for here (the GPU
+// never idles, so its clocks stay up); its processor and GPU times, each multiplied by the profile's factor, are then laid
+// out on a 60 Hz screen as a browser does it: one frame may wait while the one before is on the GPU.  performance.now(), the
+// GPU timer's readings and the scene's time follow that clock, so the renderer's own automatic quality reacts as on that
+// machine, and game.js's own macLines() (cut out of the file served) drops the resolution.
+const SIMV={on:false,now:0,n:0,g:1,p:1,timer:'chrome'};
+if(CFG.sim){
+  const q=ctx.getQueryParameter.bind(ctx); ctx.getQueryParameter=(a,p)=>{const v=q(a,p);return SIMV.on&&p===ctx.QUERY_RESULT&&typeof v==='number'?v*SIMV.g:v;};
+  const e=ctx.getExtension.bind(ctx); ctx.getExtension=n=>CFG.sim.timer==='none'&&n==='EXT_disjoint_timer_query_webgl2'?null:e(n);
+  const s=CloudTemporal.step; CloudTemporal.step=(st,i)=>{SIMV.tc=st;return s(st,i);};
+}
+// the scene's snapshots back and forth for as long as it runs, the model's clock always onward (a step back in time does not blend)
+function simScene(s){
+  const ev=s.events.slice(1), every=ev.length>1?ev[1][0]-ev[0][0]:120, ids=ev.length>1?ev:s.events, m=ids.length, per=Math.max(1,2*(m-1));
+  let k=-1, due=0;
+  const at=i=>{const j=i%per;return ids[j<m?j:per-j];};
+  return n=>{ if(n<due) return null; const e=k<0?s.events[0]:at(ev.length>1?k:k+1), ms=k<0?0:1000*every/60, i=k+1; k++; due=k===0?2:2+every*k; return {id:e[1],ms,t:e[3],k:e[4],clock:1000+4*i*every/60}; };
+}
+function retime(buf,t){                          // the packet with another model time
+  const {header,data}=unpack(buf); header.t=t; let j=new TextEncoder().encode(JSON.stringify(header));
+  const out=new Uint8Array(4+j.length+data.length); new DataView(out.buffer).setUint32(0,j.length,true); out.set(j,4); out.set(data,4+j.length); return out.buffer;
+}
+async function gameLines(){                      // game.js's own Resolution rule, with stubs round it
+  const src=await fetch('/static/js/chase/game.js').then(r=>r.text()), a=src.indexOf("const ON_MAC ="), b=src.indexOf('\n  }\n',src.indexOf('function macLines()'));
+  if(a<0||b<0) throw Error('--sim-macs: no macLines in game.js');
+  return new Function('st','Render','camCut','showVis','say',src.slice(a,b+5)+'\nreturn macLines;');
+}
+async function simRun(){
+  const SM=CFG.sim, make=await gameLines(), VS=1000/60, out=[], gl=ctx;
+  const fence=()=>new Promise(done=>{ const s=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0); gl.flush(); const ch=new MessageChannel();
+    ch.port1.onmessage=()=>{ if(gl.getSyncParameter(s,gl.SYNC_STATUS)!==gl.SIGNALED) return ch.port2.postMessage(0); gl.deleteSync(s); done(); }; ch.port2.postMessage(0); });
+  // what waiting costs with next to nothing to wait for
+  const idle=[]; for(let i=0;i<60;i++){ gl.bindFramebuffer(gl.FRAMEBUFFER,null); gl.clear(gl.DEPTH_BUFFER_BIT); const t=wall(); await fence(); idle.push(wall()-t); }
+  const sync=idle.sort((a,b)=>a-b)[30];
+  // the same small piece of GPU work now and then: how busy something else keeps this GPU
+  const pp=gl.createProgram(); for(const [k,t] of [[gl.VERTEX_SHADER,'#version 300 es\nvoid main(){gl_Position=vec4(vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.,0,1);}'],
+    [gl.FRAGMENT_SHADER,'#version 300 es\nprecision highp float;out vec4 o;void main(){vec4 v=gl_FragCoord*.01;for(int i=0;i<600;i++)v=fract(sin(v*1.7+v.yzwx)*43.7);o=v;}']]){const x=gl.createShader(k);gl.shaderSource(x,t);gl.compileShader(x);gl.attachShader(pp,x);} gl.linkProgram(pp);
+  const pt=gl.createTexture(), pf=gl.createFramebuffer(), pv=gl.createVertexArray(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,pt); gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,640,360); gl.bindFramebuffer(gl.FRAMEBUFFER,pf); gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,pt,0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null); gl.bindTexture(gl.TEXTURE_2D,null);
+  const probe=async()=>{ gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.SCISSOR_TEST); gl.colorMask(true,true,true,true); gl.useProgram(pp); gl.bindVertexArray(pv); gl.bindFramebuffer(gl.FRAMEBUFFER,pf); gl.viewport(0,0,640,360); await fence(); const t=wall(); gl.drawArrays(gl.TRIANGLES,0,3); gl.bindFramebuffer(gl.FRAMEBUFFER,null); gl.bindVertexArray(null); await fence(); return wall()-t-sync; };
+  const med=a=>+a.slice().sort((x,y)=>x-y)[a.length>>1].toFixed(2); let best=1e9; const quiet=async()=>{ const a=[]; for(let i=0;i<25;i++) a.push(await probe()); best=Math.min(best,med(a)); return med(a); };
+  for(const s of CFG.mature.scenes) for(const res of SM.res) for(const [mac,prof] of Object.entries(SM.macs)) for(const [knob,K] of Object.entries(SM.knobs||{'':null})){
+    const name=mac+(knob?'+'+knob:''); globalThis.__K=K;
+    // a new page's state: full resolution, Automatic's first cloud size, no history
+    const st={res720:false,vis:{res}}, log=[]; let cuts=0, reasons=[];
+    SIMV.on=false; SIMV.now=performance.now()+1000; virtual=SIMV.now; SIMV.g=prof.g; SIMV.p=prof.p;
+    const lines=make(st,Render,r=>{cuts++;reasons.push(r);},()=>{},m=>{});
+    if(SIMV.tc) SIMV.tc.auto&&(SIMV.tc.auto.idx=null);
+    Render.budgetAnew(); Render.clearDust?.(); if(window.Damage) Damage.clear?Damage.clear():0;
+    cur=s; sceneName=s.name; SIMV.ev=simScene(s); frac=shownT=null; mFrames=0;
+    // the map where the camera is, drawn and waited for before the clock starts (the game's loading page)
+    SIMV.n=0; SIMV.on=true; SIMV.fresh=true; { const t=wall(); while(wall()-t<(CFG.world&&res===SM.res[0]&&mac===Object.keys(SM.macs)[0]?4000:300)){ await simDraw(st,lines,0,()=>cuts,true); await fence(); virtual+=VS; } }
+    Render.budgetAnew(); if(SIMV.tc?.auto) SIMV.tc.auto.idx=null; Render.resetTemporal?.('sim'); st.res720=false;
+    for(let i=0;i<60&&await quiet()>1.15*best;i++) await new Promise(f=>setTimeout(f,1000));      // (something else on the GPU: a minute at the most for it to end)
+    const probes=[]; const T0=virtual; let tick=T0, busy=T0, encBusy=T0, shown=T0, last='', rows=[], spikes=[]; const wall0=wall();
+    while(tick-T0<SM.seconds*1000){
+      const hot=prof.ramp?Math.min(1,Math.max(0,(tick-T0-prof.ramp[0]*1000)/(prof.ramp[1]*1000))):1, g=prof.ramp?prof.g*(1+(prof.ramp[2]-1)*hot):prof.g, p=prof.p;
+      SIMV.g=g; virtual=tick;
+      const n=Math.floor((tick-T0)*60/1000); for(const k in DID) DID[k]=0;
+      const c0=wall(), fr=await simDraw(st,lines,n,()=>cuts,false), c=wall()-c0-SIMV.off;
+      // (getError answers once the browser's GPU process has taken in and encoded all of the frame: processor time, not the GPU's)
+      gl.flush(); gl.getError(); const enc=Math.max(0,wall()-c0-SIMV.off-c); await fence(); const gpu=Math.max(0,wall()-c0-SIMV.off-c-enc-sync);
+      const cpuEnd=tick+(c+SM.gamecpu)*p, encEnd=Math.max(cpuEnd,encBusy)+enc*p, G=gpu*g, end=Math.max(encEnd,busy)+G;
+      // on the screen at the first refresh after it is done, never two in one
+      const show=Math.max(shown+VS,T0+Math.ceil((end-T0)/VS-1e-6)*VS), iv=show-shown;
+      // the next one starts at a refresh, once the processor is free and the frame before this one is off the GPU
+      const next=Math.max(tick+VS,T0+Math.ceil((Math.max(cpuEnd,busy)-T0)/VS-1e-6)*VS);
+      const ts=fr?.temporal, H=Math.round((canvas.height||0)*(fr?.renderScale??1)), key=[canvas.height,fr?.renderScale,ts?.lw].join('/');
+      if(key!==last){ log.push({t:+((tick-T0)/1000).toFixed(2),lines:canvas.height,scale:fr?.renderScale,cloudW:ts?.lw??0,cloudOf:ts?.lw?+(ts.lw/fr.W).toFixed(2):0}); last=key; }
+      rows.push([+((tick-T0)/1000).toFixed(3),+iv.toFixed(1),+(c*p).toFixed(2),+G.toFixed(2),+(enc*p).toFixed(2)]);
+      if(iv>42) spikes.push({t:+((tick-T0)/1000).toFixed(2),n,iv:+iv.toFixed(1),cpu:+c.toFixed(1),enc:+enc.toFixed(1),gpu:+gpu.toFixed(1),volume:+DID.volume.toFixed(1),world:+DID.world.toFixed(1),links:DID.links,tex:DID.tex,mb:+(DID.texBytes/1048576).toFixed(1)});
+      if(rows.length%25===0) probes.push(await probe());
+      busy=end; encBusy=encEnd; shown=show; tick=next; frames++; frameIndex++; cpuMs.push(c); intervals.push(c+enc+gpu); intervalScene.push(s.name); pacedCpu.push(+c.toFixed(2));
+      if(wall()-t0>1000) report(wall(),0);
+    }
+    SIMV.on=false;
+    if(SHOOT) await send({name:[CFG.tag,s.name,res,name].join('_')+'.png',t:0,frame:frameIndex,data:canvas.toDataURL('image/png')},'/shot');
+    await send({sim:{scene:s.name,res,mac:name,g:prof.g,p:prof.p,sync:+sync.toFixed(2),probe:med(probes),probe_best:+best.toFixed(2),rows,log,spikes,reasons,wall_s:+((wall()-wall0)/1000).toFixed(1),webgl:MEM.read()}},'/sim');
+  }
+  finished=true; report(wall()); send({stage:'done',frames:frameIndex});
+}
+async function simDraw(st,lines,n,cuts,warm){
+  SIMV.off=0; SIMV.n=n;
+  const view={eye:[0,0,0],target:[0,1,0],up:[0,0,1],fov:1.08,scale:1,frameBudget:1000/60,gfx:true,sun:DAY,density:1,rain:1,detail:.7,relief:.6,haze:180,base:'plain',wet:0,contrast:1.3,
+    bounce:1,quality:1,blend:.3,trees:false,loadLevel:0,nestStep:2,tdust:1,seed:frameIndex%64,temporal:CFG.temporal??'auto',cloudScale:'mode',dynRes:true,res:st.vis.res,autoLines:lines()};
+  view.leastScale=st.vis.res==='720'||st.res720?.5:.625;
+  const ms=matureScene(view,0); view.camCut={n:1000+cuts(),reason:'sim'};
+  if(globalThis.__K?.view) Object.assign(view,globalThis.__K.view);
+  if(CFG.world){
+    const w0=wall(); worldAt(view.eye[0],view.eye[1]); const eg=ground(view.eye[0],view.eye[1]); if(view.eye[2]<eg+3) view.eye[2]=eg+3;
+    WorldLink.wind({u:15,v:8,gust:1.3}); if(SEEN[ms.name]?.debris) WorldLink.damage(view.eye[0],view.eye[1]);
+    if(view.precip) view.wet=.9;
+    view.world=WorldLink.drawer(view,view.sun); DID.world+=wall()-w0;
+  }
+  if(CFG.viewMore) Object.assign(view,CFG.viewMore);
+  if(SEEN[ms.name]?.dust===1||SEEN[ms.name]?.debris){
+    const o=[Math.round(view.eye[0]),Math.round(view.eye[1])], dt=Math.min(.1,Math.max(0,(virtual-(SIMV.lastT??virtual))/1000)); SIMV.lastT=virtual;
+    view.debrisDt=Damage.advance(Render.motion().shown,dt,()=>[0,0,0],Render.terrain,o,Render.debrisSources?.(view.vortices)||view.vortices,()=>({score:1.2,bld:.4,tree:.5,crop:.3}),Render.debrisWind,1);
+    Render.setDebris(Damage.state.inst,Damage.state.n,Damage.state.origin);
+  }
+  const fr=Render.frame(view,carList); if(fr&&fr.temporal!==undefined) lastTemporal=fr.temporal; return fr;
+}
 const debugExt=ctx.getExtension('WEBGL_debug_renderer_info');
 const gpuName=debugExt?ctx.getParameter(debugExt.UNMASKED_RENDERER_WEBGL):'unknown';
 send({stage:'compile',gpu:gpuName,timer:GPU.timerExt});
@@ -100,7 +204,7 @@ send({stage:'ready',initMs,links:LINKS,gpu:gpuName,timer:GPU.timerExt,sections:S
   colorBufferFloat:!!gl.getExtension('EXT_color_buffer_float')}});
 // ---- camera paths: positions in world m (the storm at 0, 0), t in s since the first measured frame
 const V=(a,b,k)=>a.map((x,i)=>x+(b[i]-x)*k);
-const ground=(x,y)=>{try{const z=Render.terrain(x,y);return Number.isFinite(z)?z:0;}catch(e){return 0;}};
+const ground=(x,y)=>{try{ if(CFG.world&&WorldLink.ready()){const g=WorldLink.ground(x,y); if(g) return g.h;}const z=Render.terrain(x,y);return Number.isFinite(z)?z:0;}catch(e){return 0;}};
 function orbit(eye,yaw,pitch,dist){return [eye[0]+Math.sin(yaw)*Math.cos(pitch)*dist,eye[1]+Math.cos(yaw)*Math.cos(pitch)*dist,eye[2]+Math.sin(pitch)*dist];}
 const TELEPORTS=[[[0,-5000,10],[0,0,500]],[[6000,3000,10],[0,0,1200]],[[-9000,-2000,40],[0,0,900]],[[0,-1800,10],[0,0,350]],[[2000,-20000,200],[0,0,2500]]];
 const PATHS={
@@ -117,7 +221,8 @@ const PATHS={
 const path=PATHS[CFG.path]; if(!path) throw Error('unknown path '+CFG.path);
 // ---- loop
 let frames=0,t0=0,prev=0,volumes=0,budget,start=null,frameIndex=0,lastNow=0;
-let intervals=[],cpuMs=[],scales=[],shotIdx=0,skipNext=false,mFrames=0;
+const DEB={}; let pacedCpu=[];
+let intervals=[],intervalScene=[],cpuMs=[],scales=[],shotIdx=0,skipNext=false,mFrames=0;
 async function update(){
   const response=await fetch('/clock').catch(()=>null);
   if(!response){stopped=true;return;}
@@ -125,6 +230,7 @@ async function update(){
   if(CFG.mature&&!run.waiting){
     packets=await Promise.all(CFG.mature.hash.map((_,i)=>fetch('/fixture/'+i).then(r=>r.arrayBuffer())));
     budget={scale:1,fps:CFG.fps,level:0,gap:1000,tier:0};
+    if(CFG.world) await worldStart();
     volumes=3; t0=wall(); requestAnimationFrame(draw); return;
   }
   if(run.waiting){setTimeout(update,500);return;}
@@ -146,6 +252,62 @@ async function update(){
   setTimeout(update,budget.gap);
 }
 function pct(a,q){if(!a.length)return null;const s=a.slice().sort((x,y)=>x-y);return s[Math.min(s.length-1,Math.floor(q*(s.length-1)+.5))];}
+// ---- --world: the detailed map under the storm (its 0, 0 at the place given), loaded before the first frame; at each scene's
+// start its first frame is held (not timed) until what the new camera needs is in
+let holdUntil=0, heldFor=null;
+const worldAt=(x,y)=>WorldLink.update({p:[x,y,0],yaw:0},(a,b)=>Render.terrain(a,b)||0);
+async function netQuiet(){const s=await fetch('/netstate').then(r=>r.json());return s.busy===0&&s.idle>4;}
+async function worldStart(){
+  const [lat,lon0]=CFG.world, r=Math.PI/180, n=Math.sin(lat*r), T=Math.pow(Math.tan(Math.PI/4+lat*r/2),n), F=Math.cos(lat*r)*T/n, R=6370000;
+  const t=wall(), e=SEEN[CFG.mature.scenes[0].name].eye;
+  await WorldLink.start(gl,{R,F,n,rho0:R*F/T,lon0},0,0);
+  if(!WorldLink.st.W) throw Error('detailed map: '+WorldLink.st.err);
+  for(let k=0;;k++){
+    worldAt(e[0],e[1]); await new Promise(f=>setTimeout(f,16));
+    if(k%60===59&&WorldLink.ready()&&await netQuiet()) break;
+    if(wall()-t>300000) throw Error('detailed map: not in after 300 s');
+  }
+  send({stage:'world',ms:Math.round(wall()-t),tiles:WorldLink.st.W.tiles.size});
+}
+// ---- what a frame did, for the long ones
+const DID={volume:0,world:0,frame:0,links:0,tex:0,texBytes:0}, LONG=[]; let bytesSeen=0;
+{ const L=ctx.linkProgram.bind(ctx); ctx.linkProgram=p=>{DID.links++;return L(p);};
+  for(const n of ['texSubImage3D','texSubImage2D','texImage2D','texImage3D']){const f=ctx[n].bind(ctx);ctx[n]=(...a)=>{DID.tex++;const d=a.find(v=>ArrayBuffer.isView(v));if(d)DID.texBytes+=d.byteLength;return f(...a);};} }
+// ---- --passes: on every other frame the GPU is waited for wherever another function begins to draw, so each pass is
+// timed by itself (a Mac's timer queries read far too high); the frames between show what a whole frame takes untouched
+const PASS={on:false,cur:null,t:0,by:{},frames:{},plain:{},split:{},sync:0};
+if(CFG.passes){
+  // (a pixel of what the pass itself drew: reading any other target back does not wait for it on a Mac)
+  const F4=new Float32Array(4), B4=new Uint8Array(4), H4=new Uint16Array(4), I4=new Int32Array(4), U4=new Uint32Array(4);
+  PASS.unread={};
+  PASS.wait=(fbo=null)=>{ const r=ctx.getParameter(ctx.READ_FRAMEBUFFER_BINDING), b=ctx.getParameter(ctx.PIXEL_PACK_BUFFER_BINDING);
+    if(b) ctx.bindBuffer(ctx.PIXEL_PACK_BUFFER,null); if(fbo!==r) ctx.bindFramebuffer(ctx.READ_FRAMEBUFFER,fbo);
+    let at=-1; if(fbo) for(let k=0;k<4&&at<0;k++) if(ctx.getFramebufferAttachmentParameter(ctx.READ_FRAMEBUFFER,ctx.COLOR_ATTACHMENT0+k,ctx.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE)!==ctx.NONE) at=k;
+    const has=!fbo||at>=0, was=fbo&&has?ctx.getParameter(ctx.READ_BUFFER):0;
+    if(has){ if(fbo) ctx.readBuffer(ctx.COLOR_ATTACHMENT0+at); const f=ctx.getParameter(ctx.IMPLEMENTATION_COLOR_READ_FORMAT), t=ctx.getParameter(ctx.IMPLEMENTATION_COLOR_READ_TYPE);
+      ctx.readPixels(0,0,1,1,f,t,t===ctx.FLOAT?F4:t===ctx.HALF_FLOAT?H4:t===ctx.INT?I4:t===ctx.UNSIGNED_INT?U4:B4); if(fbo) ctx.readBuffer(was); }
+    if(fbo!==r) ctx.bindFramebuffer(ctx.READ_FRAMEBUFFER,r); if(b) ctx.bindBuffer(ctx.PIXEL_PACK_BUFFER,b); return has; };
+  PASS.close=()=>{ if(!PASS.cur) return; if(!PASS.wait(PASS.fbo)) PASS.unread[PASS.cur]=1; const t=wall(), s=PASS.by[sceneName]??={}, p=s[PASS.cur]??={ms:0,runs:0,draws:0,size:''};
+    p.ms+=t-PASS.t; p.max=Math.max(p.max||0,t-PASS.t); p.runs++; p.draws+=PASS.draws; p.size=PASS.size; PASS.cur=null; PASS.t=wall(); };
+  let prog=null, made=new Map(); const U=ctx.useProgram.bind(ctx); ctx.useProgram=p=>{prog=p;return U(p);};
+  const who=()=>{ if(PASS.world) return ctx.getParameter(ctx.DRAW_FRAMEBUFFER_BINDING)===null?'map: canvas':(v=>v[2]===v[3]?'map: sun shadows':'map: picture')(ctx.getParameter(ctx.VIEWPORT));
+    let k=made.get(prog); if(!k){ const f=(new Error().stack||'').split('\n').map(l=>/at (?:\S+\.)?([\w$]+) \(.*render\.js/.exec(l)?.[1]).filter(Boolean); k=f.slice(0,2).join(' < ')||'other'; made.set(prog,k); } return k.startsWith('tcFrame')?k+' @'+ctx.getParameter(ctx.VIEWPORT)[2]:k; };
+  for(const n of ['drawArrays','drawArraysInstanced','drawElements','drawElementsInstanced','drawRangeElements']){ const f=ctx[n].bind(ctx);
+    ctx[n]=(...a)=>{ if(PASS.on){ const k=who(); if(k!==PASS.cur){ PASS.close(); PASS.cur=k; PASS.draws=0; const v=ctx.getParameter(ctx.VIEWPORT); PASS.size=v[2]+'x'+v[3]; } PASS.draws++; PASS.fbo=ctx.getParameter(ctx.DRAW_FRAMEBUFFER_BINDING); } return f(...a); }; }
+  // what a wait costs with nothing to wait for
+  PASS.calibrate=()=>{ const a=[]; for(let i=0;i<40;i++){PASS.wait();const t=wall();PASS.wait();a.push(wall()-t);} PASS.sync=a.sort((x,y)=>x-y)[20]; };
+}
+function paced(c0,ms,more,then){                 // the frame's end: the GPU done with it
+  const s=ctx.fenceSync(ctx.SYNC_GPU_COMMANDS_COMPLETE,0), cpu=wall()-c0; ctx.flush();
+  const ch=new MessageChannel(); ch.port1.onmessage=()=>{
+    if(ctx.getSyncParameter(s,ctx.SYNC_STATUS)!==ctx.SIGNALED&&wall()-c0<10000) return ch.port2.postMessage(0);
+    ctx.deleteSync(s); const t=wall()-c0;
+    if(CFG.passes&&CFG.capture&&more&&!(ms.n%2)) (PASS.plain[ms.name]??=[]).push(+t.toFixed(2));
+    if(CFG.capture&&more){ intervals.push(t); intervalScene.push(ms.name); pacedCpu.push(+cpu.toFixed(2));
+      if(t>33.4) LONG.push({scene:ms.name,n:ms.n,ms:+t.toFixed(1),cpu:+cpu.toFixed(1),volume:+DID.volume.toFixed(1),world:+DID.world.toFixed(1),links:DID.links,tex:DID.tex,mb:+(DID.texBytes/1048576).toFixed(1)}); }
+    for(const k in DID) DID[k]=0; then();
+  }; ch.port2.postMessage(0);
+}
 let lastTemporal=null, scene=-1, finished=false;
 const fixtures=[], FIRST=[];      // (the first frames' CPU ms: the driver makes the executables there)
 // ---- the mature tornado (tests/chase_mature.py): scenes of whole frames, each with its volumes, view and shots
@@ -165,15 +327,24 @@ const DAY=[.5,.3,.81], SEEN={
   tv_car:{eye:[2300,-2300],look:650,pan:.15,car:9}, tv_cardrive:{eye:[2300,-2300],look:650,drive:8,car:14},
   tv_lowpan:{eye:[3200,-1200],look:600,sun:[-.92,.36,.1],pan:.7}, tv_lowdrive:{eye:[3200,-1200],look:600,sun:[-.92,.36,.1],drive:45},
   soak:{eye:[3000,3800],look:500,precip:{n:9000,snow:0,hail:.8,cube:24,minD:.4,wind:[15,8],camV:[0,0,0],col:[.5,.55,.6]}}, far30:{eye:[-21000,-21000],look:3500},
+  // the stress scenes (chase_stress.py): under the base; the most rain and hail; by the funnel in its debris; all of it, turning on the move
+  st_cloud:{eye:[900,-1500],look:1500,pan:.5}, st_rain:{eye:[1500,-1500],look:400,precip:{n:40000,snow:0,hail:.8,cube:24,minD:.4,wind:[25,12],camV:[0,0,0],col:[.5,.55,.6]}},
+  st_debris:{eye:[330,-330],look:110,dust:.3,debris:true},
+  st_all:{eye:[900,-1500],look:900,dust:1,debris:true,pan:.4,drive:12,strokes:true,precip:{n:40000,snow:0,hail:.8,cube:24,minD:.4,wind:[25,12],camV:[0,30,0],col:[.5,.55,.6]}},
   rope:{eye:[2600,-2600],look:650}, base:{eye:[900,-1500],look:1500}, hills:{eye:[2300,-2300],look:750}, real:{eye:[2300,-2300],look:650}};
 function matureScene(view,f){
-  const M=CFG.mature, s=M.scenes.find(s=>f>=s.start&&f<s.start+s.frames)||M.scenes[M.scenes.length-1], n=Math.min(f-s.start,s.frames-1);
+  const M=CFG.mature, s=SIMV.on?cur:M.scenes.find(s=>f>=s.start&&f<s.start+s.frames)||M.scenes[M.scenes.length-1], n=SIMV.on?SIMV.n:Math.min(f-s.start,s.frames-1);
   const S=SEEN[s.name]||SEEN.real;
-  if(f>=M.frames) return null;
+  if(f>=M.frames&&!SIMV.on) return null;
   view.camCut={n:s.start+1,reason:'fixture'};
   if(cur!==s){cur=s;sceneName=s.name;frac=shownT=null;}
-  for(const [at,id,ms,t,k] of s.events) if(at===n){
-    Render.setVolume([-50,-50,50,50],packets[id],ms);
+  if(SIMV.on) for(let e; (e=SIMV.ev(n));){
+    const w0=wall(), b=retime(packets[e.id],e.clock); SIMV.off+=wall()-w0;      // (the harness's own work: not the game's)
+    const v0=wall(); Render.setVolume([-50,-50,50,50],b,e.ms); DID.volume+=wall()-v0;
+    const h=Render.head(); frac={at:n,ms:e.ms,t0:frac?frac.t1:e.t,k0:frac?frac.k1:e.k,t1:e.t,k1:e.k,vortex:h.vortex};
+  }
+  else for(const [at,id,ms,t,k] of s.events) if(at===n&&!(frac&&frac.at===at)){
+    const v0=wall(); Render.setVolume([-50,-50,50,50],packets[id],ms); DID.volume+=wall()-v0;
     const h=Render.head();
     frac={at:n,ms,t0:frac?frac.t1:t,k0:frac?frac.k1:k,t1:t,k1:k,vortex:h.vortex};
   }
@@ -198,8 +369,8 @@ function matureScene(view,f){
     const r=Math.hypot(e[0],e[1]), d=S.drive*n/60, mx=-e[1]/r*d, my=e[0]/r*d;
     view.eye[0]+=mx; view.eye[1]+=my; view.target[0]+=mx; view.target[1]+=my; view.eye[2]=ground(view.eye[0],view.eye[1])+2;
   }
-  view.sun=S.sun||DAY; view.debrisDt=CFG.capture?Math.max(0,t-(shownT??t)):0; shownT=t;   // (no dust while warming up: that lasts as long as it lasts)
-  if(CFG.capture&&n===0) Render.clearDust?.();                         // (3.4.7 has none: there dust is left over)
+  view.sun=S.sun||DAY; view.debrisDt=CFG.capture?(SIMV.on?Math.abs:x=>Math.max(0,x))(t-(shownT??t)):0; shownT=t;   // (no dust while warming up: that lasts as long as it lasts)
+  if(CFG.capture&&n===0&&!SIMV.on) Render.clearDust?.();                         // (3.4.7 has none: there dust is left over)
   view.tdust=S.dust||.35; view.seed=n%64;
   if(S.precip) view.precip=S.precip;
   if(S.night){
@@ -207,7 +378,7 @@ function matureScene(view,f){
     if(s.name==='night'&&n>=50&&n<56) view.flash={I:1,p:[x,y,900],amb:[.5,.6,.8]};
   }
   if(S.strokes){                               // three return strokes in cloud 3 km off, as lightning.js light() gives them
-    const b=[1,.7,.45,.25,.1,0,.8,.5,.3,.1,0,.6,.35,.15,.05][n-60]||0, a=b*.16;
+    const b=[1,.7,.45,.25,.1,0,.8,.5,.3,.1,0,.6,.35,.15,.05][(SIMV.on?n%480:n)-60]||0, a=b*.16;
     view.flash={I:30*b,p:[x-1500,y+2500,3500],amb:[a*.78,a*.83,a]};
   }
   // two transformers by the funnel's foot: a flickering arc and a short pop (powerflash.js lights())
@@ -247,6 +418,22 @@ async function variants(view,ms){
     if(SHOOT) await send({name:CFG.tag+'_'+ms.name+'_f'+String(ms.n).padStart(4,'0')+'_v'+String(i).padStart(2,'0')+'_'+v.name+'.png',t:0,frame:mFrames-1,data:canvas.toDataURL('image/png')},'/shot');
   }
   const e=gl.getExtension('EXT_disjoint_timer_query_webgl2');
+  // on a Mac the timer queries read far too high: the wall clock over a few frames each, between two waits for the GPU
+  if(CFG.timeVariants&&/Apple/.test(gpuName)&&!timedScenes.has(ms.name)){
+    timedScenes.add(ms.name);
+    const got=VARIANTS.map(()=>[]), px=new Uint8Array(4), done=()=>{gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);};
+    for(let r=-2;r<CFG.timeVariants;r++){
+      for(let j=0;j<VARIANTS.length;j++){
+        const i=r&1?VARIANTS.length-1-j:j;
+        Render.frame(tv(VARIANTS[i]),carList); done(); const t=wall();
+        for(let k=0;k<3;k++) Render.frame(tv(VARIANTS[i]),carList);
+        done(); if(r>=0) got[i].push((wall()-t)/3);
+      }
+      await new Promise(f=>setTimeout(f,0));
+    }
+    VARIANTS.forEach((v,i)=>{const pair=got[i].map((x,j)=>x/got[0][j]).sort((x,y)=>x-y), a=got[i].slice().sort((x,y)=>x-y), at=q=>+a[Math.floor(q*(a.length-1))].toFixed(3);
+      variantMs.push({scene:ms.name,frame:ms.n,name:v.name,n:a.length,p10:at(.1),p50:at(.5),p90:at(.9),ratio:[.25,.5,.75].map(q=>+pair[Math.floor(q*(pair.length-1))].toFixed(3)),wall:true});});
+  }
   if(CFG.timeVariants&&e&&!timedScenes.has(ms.name)){
     timedScenes.add(ms.name);
     const got=VARIANTS.map(()=>[]);
@@ -278,6 +465,8 @@ async function variants(view,ms){
 }
 function draw(now){
   if(stopped) return;
+  if(CFG.sim&&CFG.capture){ simRun().catch(e=>send({error:String(e?.stack||e)})); return; }
+  const f0=wall(); let held=false;
   if(CFG.mature) now=wall();
   const interval=1000/budget.fps;
   if(now-prev>=interval-2){
@@ -302,6 +491,14 @@ function draw(now){
       ms=matureScene(view,CFG.capture?mFrames:Math.min(mFrames,1));      // (warming up: the first scene, still)
       if(!ms){ if(!finished){finished=true;report(now);send({stage:'done',frames:mFrames});} return; }
     }
+    if(ms&&CFG.world){
+      if(heldFor!==ms.name&&CFG.capture){heldFor=ms.name;holdUntil=wall()+4000;}
+      held=wall()<holdUntil;
+      const w0=wall(); worldAt(view.eye[0],view.eye[1]); const eg=ground(view.eye[0],view.eye[1]); if(view.eye[2]<eg+3) view.eye[2]=eg+3;
+      WorldLink.wind({u:15,v:8,gust:1.3}); if(SEEN[ms.name]?.debris) WorldLink.damage(view.eye[0],view.eye[1]);
+      if(view.precip) view.wet=.9;
+      view.world=WorldLink.drawer(view,view.sun); DID.world+=wall()-w0;
+    }
     if(CFG.testStorm) testStorm(view,CFG.capture?mFrames:0);
     if(CFG.viewMore) Object.assign(view,CFG.viewMore);
     const c0=wall();
@@ -314,14 +511,20 @@ function draw(now){
       else D.step(ms?(view.debrisDt=Math.min(.1,view.debrisDt)):1/60,...a);
       Render.setDebris(D.state.inst,D.state.n,D.state.origin);
     }
+    if(CFG.passes&&ms&&CFG.capture&&!held&&mFrames%2){
+      if(!PASS.sync) PASS.calibrate();
+      const w=view.world; if(w) view.world=(...a)=>{PASS.close();PASS.world=true;try{return w(...a);}finally{PASS.close();PASS.world=false;}};
+      PASS.wait(); PASS.on=true; PASS.t=wall(); PASS.t0=PASS.t;
+    }
     const fr=Render.frame(view,carList);
+    if(PASS.on){ PASS.close(); PASS.on=false; (PASS.split[ms.name]??=[]).push(+(wall()-PASS.t0).toFixed(2)); }
     if(fr&&fr.temporal!==undefined) lastTemporal=fr.temporal;
     cpuMs.push(wall()-c0); if(FIRST.length<3) FIRST.push(Math.round(wall()-c0));
     if(fr&&fr.renderScale) scales.push(fr.renderScale);
-    if(lastNow&&!skipNext) intervals.push(now-lastNow);   // (not the frame after a capture: toDataURL stalls)
+    if(lastNow&&!skipNext&&!CFG.paced&&!held) intervals.push(now-lastNow),intervalScene.push(sceneName); if(window.Damage&&sceneName) DEB[sceneName]=Math.max(DEB[sceneName]||0,Damage.state.n);   // (not the frame after a capture: toDataURL stalls)
     skipNext=false;
     lastNow=now; frames++; frameIndex++;
-    const tm=CFG.fixedDt?tf+1e-6:(now-start)/1000; mFrames++;
+    const tm=CFG.fixedDt?tf+1e-6:(now-start)/1000; if(!held) mFrames++;
     if(CFG.capture&&shotIdx<CFG.shots.length&&tm>=CFG.shots[shotIdx]){
       const label=CFG.shots[shotIdx++];
       skipNext=true;
@@ -330,11 +533,12 @@ function draw(now){
     if(ms&&ms.shoot&&CFG.capture&&VARIANTS&&!cur.shots.includes(ms.n-1)){   // (one of each run of shots)
       variants(view,ms).then(()=>requestAnimationFrame(draw)); return;
     }
-    if(ms&&ms.shoot&&CFG.capture&&SHOOT){
+    if(ms&&ms.shoot&&CFG.capture&&SHOOT&&!held){
       skipNext=true;
       send({name:CFG.tag+'_'+ms.name+'_f'+String(ms.n).padStart(4,'0')+'.png',t:+tm.toFixed(3),frame:mFrames-1,data:canvas.toDataURL('image/png')},'/shot');
     }
     if(now-t0>1000) report(now,tm);
+    if(CFG.paced&&ms) return paced(f0,ms,!held&&!(ms.shoot&&SHOOT),()=>requestAnimationFrame(draw));
   }
   requestAnimationFrame(draw);
 }
@@ -343,12 +547,12 @@ function report(now,tm=0){
       if(err||gl.isContextLost()) throw Error('GPU '+err);
       const sec=SECTIONS?Render._sec():null;
       send({gpu:gpuName,frames,interval:Math.round(now-t0),fps:Math.round(frames*1000/(now-t0)),volumes,level:budget.level,cap:budget.fps,
-        nests:Render.head().insets.length,intervals,cpu_ms:cpuMs,render_scale:scales.length?scales[scales.length-1]:null,
+        nests:Render.head().insets.length,intervals,interval_scene:intervalScene,paced_cpu:pacedCpu.splice(0),long_frames:LONG.splice(0),cpu_ms:cpuMs,render_scale:scales.length?scales[scales.length-1]:null,
         gpu_frame_ms:GPU.frame.splice(0),gpu_scene:GPU.scene.splice(0),gpu_ema_ms:Render.gpuMs(),sections:sec,
         heap_mb:performance.memory?+(performance.memory.usedJSHeapSize/1048576).toFixed(1):null,webgl:MEM.read(),
-        canvas:[canvas.width,canvas.height],debris:window.Damage?Damage.state.n:0,t:+tm.toFixed(2),temporal:lastTemporal,
+        canvas:[canvas.width,canvas.height],debris:window.Damage?Damage.state.n:0,debris_max:DEB,passes:CFG.passes?{by:PASS.by,split:PASS.split,plain:PASS.plain,sync:PASS.sync,unread:Object.keys(PASS.unread),err:ctx.getError()}:null,t:+tm.toFixed(2),temporal:lastTemporal,
         variant_ms:variantMs.splice(0),links:LINKS,firstFrameMs:FIRST,temporal_stats:typeof Render.temporalStats==='function'?Render.temporalStats():null});
-      frames=0;t0=now;intervals=[];cpuMs=[];
+      frames=0;t0=now;intervals=[];intervalScene=[];cpuMs=[];
 }
 // screenshots are taken only once Python says the measured phase has begun (/clock capture flag via CFG.capture)
 const phasePoll=setInterval(()=>fetch('/phase').then(r=>r.json()).then(p=>{if(p.measure&&!CFG.capture){CFG.capture=true;start=null;lastNow=0;mFrames=0;if(CFG.fixedDt)frameIndex=0;cur=null;}}).catch(()=>{stopped=true;clearInterval(phasePoll);window.close();}),250);

@@ -16,7 +16,7 @@ const Render = (() => {
   // are mixed from them (mixProg) as the blend runs, so the storm moves smoothly instead of jumping each fetch.
   let volA = null, volB = null, lightA = null, lightB = null, mixProg = null, mixFbo = null;
   const insA = [], insB = [];
-  const mixSt = { t0: 0, dur: 0, f: 1, at: 0, dirty: false, fMain: 1, atMain: 0, fIns: 1, atIns: 0, insBlend: [false, false, false, false], lightB: -1,
+  const mixSt = { t0: 0, dur: 0, f: 1, at: 0, dirty: false, stage: 0, keep: false, fMain: 1, atMain: 0, fIns: 1, atIns: 0, insBlend: [false, false, false, false], lightB: -1,
                   tA: null, tAIns: null, tB: null, tPrev: null, tMain: null, tIns: null,
                   warp: false, insWarp: [false, false, false, false], insBoxA: [null, null, null, null],
                   wBoxA: [null, null, null, null], wBoxB: [null, null, null, null],     // where each nest's wind lies (m)
@@ -47,6 +47,7 @@ const Render = (() => {
   let windA = null, windB = null, hasWind = false;
   const wInsA = [], wInsB = [];
   const WARP_MAX = 240;                          // s of model time: a longer step between volumes just fades
+  const SLAB_OFF = false;                        // (testing: a layer a pass everywhere, slabInit)
   const MIX_EVERY = 33;                          // ms between mixing passes (~30 a second at most)
   const MIX_MAIN = 125, MIX_INS = 50;            // ms: the storm's box, its nests (advance)
   let head = null, box = null, gMap = null, floatLinear = false, volData = null;
@@ -1718,7 +1719,18 @@ const Render = (() => {
 
   // the 3-D view's cloud shader with a contrast control on the cloud alone (the ground and sky as they are):
   // dark bases darker, sunlit towers brighter, around a mid grey in log light
-  function cloudSource() {
+  // What the light goes by is settled (litNear, litCubic, litSky: 1), but as uniforms the compiler had to keep all that they
+  // leave out: 3.4.9's relief alone is two more copies of media(), never reached.  A program's size costs time in itself (on an M5
+  // Pro a quarter of the cloud pass; the picture is the same), so they are constants, except in the debug programs (dbgProg),
+  // where they can still be changed
+  function cloudSource(dev = false) {
+    let src = cloudParts();
+    if (!dev) for (const [a, b] of [['uniform float litNear, litCubic;', 'const float litNear = 1.0, litCubic = 1.0;'], ['uniform float litSky;', 'const float litSky = 1.0;']])
+      if (src.split(a).length === 2) src = src.replace(a, b);
+      else console.warn('chase: light switch not found:', a);
+    return src;
+  }
+  function cloudParts() {
     let src = L().FS_CLOUD;
     const head = 'in vec2 ndc; out vec4 frag;', tail = 'vec3 c = col + T * bg;';
     if (!src.includes(head) || !src.includes(tail)) return src;
@@ -2162,7 +2174,7 @@ const Render = (() => {
       if (own > 0.5) mq = 0.75 * mq + 0.25 * cq;
       if (fineD > 0.5) mq = 0.5 * dFdy(0.5 * rowS * sg2.y);
       float tf0 = -dFdx(tf * tl), far = max(abs(dFdx(tf)), abs(dFdy(tf)));
-      if (fineD > 0.5) tf0 = tf;
+      if (fineD > 0.5) { tf0 = tf; far = max(far, abs(dFdy(dFdx(tf)))); }     // (each row's own: the pixel across the corner too, or bright dots along every outline)
       if (max(far, abs(tf - tf0)) < 0.05 * tf) {
         col = max(mq.rgb, vec3(0.0)); T = clamp(mq.a, 0.0, 1.0);
       }
@@ -2176,8 +2188,8 @@ const Render = (() => {
     for (const [a, b] of hooks) src = src.replace(a, () => b);
     return src;
   }
-  function cloudLoSource() {
-    let src = cloudSource().replace(OFF_QUAD, '');
+  function cloudLoSource(dev = false) {
+    let src = cloudSource(dev).replace(OFF_QUAD, '');
     const end = src.lastIndexOf('\n  }'), iC = src.indexOf(TC_CONTRAST);
     if (iC < 0 || src.indexOf(TC_CONTRAST, iC + 1) >= 0 || end < iC) { console.warn('chase temporal clouds: no cloud tail'); return null; }
     // reactive (as cloudmotion.js cmMarchReactive, the fine nests' share capped at 0.3): the tornado's fine nests (cells
@@ -2471,7 +2483,7 @@ const Render = (() => {
     if (dbg.progs[k] === undefined) {
       const t0 = performance.now();
       try {
-        dbg.progs[k] = program(L().VS, dbgHooks(k === 'lo' ? cloudLoSource() : cloudSource(), k));
+        dbg.progs[k] = program(L().VS, dbgHooks(k === 'lo' ? cloudLoSource(true) : cloudSource(true), k));
         console.info(`chase cloud debug: ${k} program compiled in ${Math.round(performance.now() - t0)} ms`);
       } catch (e) { dbg.progs[k] = null; dbg.why[k] = String(e && e.message || e).slice(0, 600); }
     }
@@ -2879,10 +2891,16 @@ const Render = (() => {
     if (b.z >= n.z) return vec4(0.0);
     ivec3 lo = max(b - margin, ivec3(0)), hi = min(b + ${OCC.B - 1} + margin, n - 1);
     bool wet = false;
-    for (int z = lo.z; z <= hi.z; z++) for (int y = lo.y; y <= hi.y; y++) for (int x = lo.x; x <= hi.x; x++) {
-      vec2 c = texelFetch(v, ivec3(x, y, z), 0).rg;
-      if (c.r > 0.0) return vec4(1.0);
-      if (c.g >= rainMin) wet = true;
+    // (one read at a corner of 2x2x2 voxels is their mean: any cloud shows in it, and rain enough to count is an eighth
+    // of itself at the least; only then are the eight read one by one.  The last pair of an odd row laps the one before)
+    ivec3 last = max(hi - 1, lo);
+    for (int z = lo.z; z <= hi.z; z += 2) for (int y = lo.y; y <= hi.y; y += 2) for (int x = lo.x; x <= hi.x; x += 2) {
+      ivec3 q = min(ivec3(x, y, z), last);
+      vec2 m = textureLod(v, vec3(q + 1) / vec3(n), 0.0).rg;
+      if (m.r > 0.0) return vec4(1.0);
+      if (wet || m.g < rainMin * 0.11) continue;
+      for (int i = 0; i < 8; i++)
+        if (texelFetch(v, min(q + ivec3(i & 1, i >> 1 & 1, i >> 2), n - 1), 0).g >= rainMin) wet = true;
     }
     vec4 some = vec4(1.0, 0.0, 0.0, 0.0);
     if (wet) return some;
@@ -3213,6 +3231,66 @@ const Render = (() => {
   // dst = mix(a, b, f), layer by layer (all three the same size); w: { org, span (this grid's box, m), orgA, spanA
   // (the start's, when the grid moved), warp: carried along the wind (wa, wb), fw: the blend's own fraction (past 1
   // while the next volume is late) } -- the times from mixSt
+  // Apple's GPUs draw in tiles: every layer of a grid drawn as a pass of its own costs them a set-up as dear as the
+  // drawing (a blend of a storm and its nests: 320 passes).  There a program fills several layers a pass, as occSources'
+  // do; the others keep one, as before.  fs: writes `frag` for the layer `layer` (int or float); the uniform keeps its name
+  const slab = { M: 1, fbo: null };
+  function slabInit() {
+    const e = gl.getExtension('WEBGL_debug_renderer_info'), name = String(gl.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+    slab.M = /Apple|Metal/i.test(name) && !SLAB_OFF ? Math.min(8, gl.getParameter(gl.MAX_DRAW_BUFFERS), gl.getParameter(gl.MAX_COLOR_ATTACHMENTS)) : 1;
+    if (slab.M < 2) return;
+    // (an old iPhone or iPad holds fewer bytes a pixel than eight RGBA16F targets take: as many as it does)
+    const t = gl.createTexture(), f = gl.createFramebuffer(), at = i => gl.COLOR_ATTACHMENT0 + i;
+    gl.bindTexture(gl.TEXTURE_3D, t); gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA16F, 4, 4, 8); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    for (let i = 0; i < slab.M; i++) gl.framebufferTextureLayer(gl.FRAMEBUFFER, at(i), t, 0, i);
+    for (;;) {
+      gl.drawBuffers(Array.from({ length: slab.M }, (_, i) => at(i)));
+      if (slab.M < 2 || gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) break;
+      const n = slab.M >> 1;
+      for (let i = n; i < slab.M; i++) gl.framebufferTextureLayer(gl.FRAMEBUFFER, at(i), null, 0, 0);
+      slab.M = n;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_3D, null); gl.deleteFramebuffer(f); gl.deleteTexture(t);
+  }
+  const slabFs = new Map();
+  function slabbed(fs) {
+    const M = slab.M;
+    if (M < 2) return fs;
+    if (slabFs.has(fs)) return slabFs.get(fs);
+    const decl = fs.match(/uniform (int|float) ([^;]*\blayer\b[^;]*);/), outs = fs.match(/(layout\(location = 0\) )?out vec4 frag;/);
+    if (!decl || !outs || fs.split('void main() {').length !== 2) { console.warn('chase: a grid program stays at one layer a pass'); slabFs.set(fs, fs); return fs; }
+    const rest = decl[2].split(',').map(v => v.trim()).filter(v => v !== 'layer'), type = decl[1];
+    const src = fs.replace(decl[0], `uniform ${type} ${['layer0', ...rest].join(', ')}; ${type} layer;`)
+      .replace(outs[0], `layout(location = 0) out vec4 slabOut[${M}]; vec4 frag;`).replace('void main() {', 'void oneLayer() {') + `
+  void main() {
+    vec4 r[${M}];
+    for (int i = 0; i < ${M}; i++) { layer = layer0 + ${type}(i); oneLayer(); r[i] = frag; }
+    ${Array.from({ length: M }, (_, i) => `slabOut[${i}] = r[${i}];`).join(' ')}
+  }`;
+    slabFs.set(fs, src);
+    return src;
+  }
+  // every layer of dst (nx x ny x nz) drawn with the program in use; one: the framebuffer for a layer a pass
+  function drawLayers(u, dst, nx, ny, nz, one) {
+    const M = u.layer0 ? slab.M : 1, put = u.layer0 ? u.layer0 : u.layer;
+    if (M > 1 && !slab.fbo) slab.fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, M > 1 ? slab.fbo : one);
+    gl.viewport(0, 0, nx, ny);
+    for (let k = 0; k < nz; k += M) {
+      if (M > 1) {
+        const on = [];
+        for (let i = 0; i < M; i++) {
+          const has = k + i < nz;
+          gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, has ? dst : null, 0, has ? k + i : 0);
+          on.push(has ? gl.COLOR_ATTACHMENT0 + i : gl.NONE);
+        }
+        gl.drawBuffers(on);
+        // (no invalidateFramebuffer: 0.6 ms a call in Chrome on a Mac)
+      } else gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, dst, 0, k);
+      if (u.isFloat) gl.uniform1f(put, k); else gl.uniform1i(put, k);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+  }
   function mixInto(dst, a, b, f, nx, ny, nz, w, coded = true) {
     gl.disable(gl.BLEND);
     gl.useProgram(mixProg); gl.bindVertexArray(vao);
@@ -3236,13 +3314,7 @@ const Render = (() => {
       gl.uniform1f(u.sa, w.sa); gl.uniform1f(u.sb, w.sb); gl.uniform1f(u.lag, w.lag);
       gl.uniform2f(u.vel, w.vel[0], w.vel[1]);
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, mixFbo);
-    gl.viewport(0, 0, nx, ny);
-    for (let k = 0; k < nz; k++) {
-      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, dst, 0, k);
-      gl.uniform1i(u.layer, k);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    }
+    drawLayers(u, dst, nx, ny, nz, mixFbo);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
   // grid (a nest's header) filled into dst from vol over h and nests [{ins, tex}], finest first (COMPOSE_FS)
@@ -3280,6 +3352,7 @@ const Render = (() => {
     if (!gl) return false;
     if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('this browser cannot render to float textures (EXT_color_buffer_float)');
     floatLinear = !!gl.getExtension('OES_texture_float_linear');
+    slabInit();
     tcInit();                                      // (3.4.8) temporal clouds: cheap checks only, programs compiled lazily
     return true;
   }
@@ -3302,7 +3375,7 @@ const Render = (() => {
   // photo or a fallback.  A program missing in this list is made by init(): slower, not wrong
   function startList() {
     const V = L().VS, o = occSources();
-    return [[V, lightSource()], [V, farLightSource()], [V, MIX_FS], ...o.map(f => [V, f]), [V, DSIM_WIND_FS], [V, DSIM_STEP_FS], [V, GDEB_STEP_FS], [gdebVS('flat'), MESH_FS], ...nearSources(),
+    return [[V, slabbed(lightSource())], [V, farLightSource()], [V, slabbed(MIX_FS)], ...o.map(f => [V, f]), [V, DSIM_WIND_FS], [V, slabbed(DSIM_STEP_FS)], [V, GDEB_STEP_FS], [gdebVS('flat'), MESH_FS], ...nearSources(),
             [V, MERGE_FS], [ROAD_VS, ROAD_FS], [MESH_VS, MESH_FS], [CAR_VS, CAR_FS], [CARM_VS, CAR_FS], [DECAL_VS, DECAL_FS], [TREE_VS, MESH_FS], [PRECIP_VS, PRECIP_FS],
             [V, BLOOM_DOWN_FS], [V, BLOOM_UP_FS], [V, BLOOM_OUT_FS], [LAMP_VS, LAMP_FS], [BOLT_VS, BOLT_FS], [DEBRIS_VS, MESH_FS], [DUST_VS, DUST_FS], [V, STAR_FS], [PWR_VS, PWR_FS]];
   }
@@ -3392,9 +3465,9 @@ const Render = (() => {
     nearStart();                                   // (3.4.11) debris close by
     // (3.4.11: temporal clouds ready: the main program, theirs only for a photo or a fallback, comes from the background)
     cloudProg = boot.on && tc.ready ? null : program(L().VS, cloudSource());
-    lightProg = program(L().VS, lightSource());
+    lightProg = program(L().VS, slabbed(lightSource()));
     try { farLightProg = program(L().VS, farLightSource()); } catch (e) { console.warn('chase far cloud:', e.message); }
-    mixProg = program(L().VS, MIX_FS);
+    mixProg = program(L().VS, slabbed(MIX_FS));
     occInit();
     dustInit();
     gdebInit();
@@ -3597,7 +3670,7 @@ const Render = (() => {
     // A queued but undrawn upload has no valid mixed output to swap into A.
     // A replay seek backwards must not carry the future storm into the past.
     const tNew = Number.isFinite(header.t) ? header.t : null, hadWind = hasWind;
-    const blend = blendMs > 0 && !!head && !mixSt.dirty && sameBox(box, b) &&
+    const blend = blendMs > 0 && !!head && !mixSt.dirty && mixSt.stage !== 1 && sameBox(box, b) &&
       head.ztop === header.ztop && head.channels === header.channels &&
       !(tNew !== null && mixSt.tB !== null && tNew < mixSt.tB);
     // A nest that is going stays for this one blend, its end the picture of the grids that take over (from: the
@@ -3707,7 +3780,14 @@ const Render = (() => {
     const dtm = tT !== null && tNow !== null && step > 0 ? tT - tNow : 0;
     const warp = blend && hasWind && hadWind && dtm > 0 && dtm < WARP_MAX;
     clockCap = 1;
-    Object.assign(mixSt, { t0: performance.now(), dur: blend ? blendMs : 0, f: blend ? 0 : 1, dirty: true, lightB: -1,
+    // A blend that starts from the picture on the screen has nothing new to show at first: what the volume needs is made
+    // in the next few frames, one thing in each (advance), as long as the picture stands on the same points
+    const stage = blend && rawMain && !!mixSt.dims && sameGrid(mixSt.dims, dims);
+    const keep = stage && rawIns && old.length === header.insets.length &&
+      header.insets.every((s, i) => matched[i] && order[i] === i && !s.own && !s.ghost && !old[i].own && sameBox(s.box, old[i].box) && sameGrid(s, old[i]));
+    if (stage) mixSt.fMain = 0;
+    if (keep) mixSt.fIns = 0;
+    Object.assign(mixSt, { t0: performance.now(), dur: blend ? blendMs : 0, f: blend ? 0 : 1, dirty: !stage, stage: stage ? 1 : 0, keep, lightB: -1,
                            tA: blend && tNow !== null ? tNow : tNew, tB: tNew, warp,
                            tPrev: blend ? mixSt.tB : null, tAIns: blend && tInset !== null ? tInset : tNew,
                            tT, dimsA, dims,
@@ -3888,7 +3968,7 @@ const Render = (() => {
   function dustInit() {
     try {
       dsim.windProg = program(L().VS, DSIM_WIND_FS);
-      dsim.stepProg = program(L().VS, DSIM_STEP_FS);
+      dsim.stepProg = program(L().VS, slabbed(DSIM_STEP_FS));
       dsim.fbo = gl.createFramebuffer();
       dsim.tex = [gl.createTexture(), gl.createTexture(), gl.createTexture()]; dsim.wind = gl.createTexture();
       for (const t of dsim.tex) alloc3D(t, gl.RGBA16F, DS.NX, DS.NY, DS.NZ, gl.RGBA, gl.HALF_FLOAT, null);
@@ -4303,18 +4383,11 @@ const Render = (() => {
     gl.uniform1i(u.oValid, dsim.alive && dsim.box ? 1 : 0);
     gl.uniform3f(u.res, DS.NX, DS.NY, DS.NZ); gl.uniform1f(u.dt, dt);
     gl.uniform1f(u.vs, DS.VS); gl.uniform1f(u.decay, DS.DECAY); gl.uniform1f(u.vd, DS.VD); gl.uniform1f(u.cmax, DS.CMAX);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, dsim.fbo);
-    gl.viewport(0, 0, DS.NX, DS.NY);
     for (let pass = 0; pass < 2; pass++) {
       // (the estimate is read in the second pass, written in the first: unbound from unit 2 while drawn into)
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, pass ? hat : null);
       gl.uniform1i(u.pass, pass);
-      const out = pass ? dst : hat;
-      for (let k = 0; k < DS.NZ; k++) {
-        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, out, 0, k);
-        gl.uniform1i(u.layer, k);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-      }
+      drawLayers(u, pass ? dst : hat, DS.NX, DS.NY, DS.NZ, dsim.fbo);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     dsim.cur = (dsim.cur + 2) % 3; dsim.box = dsim.grid.slice(); dsim.alive = true; dsim.steps++;
@@ -4611,6 +4684,7 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     let tier = limits.filter(v=>d>=v).length;
     if (view.loadLevel >= 3 && d > 2000) tier = Math.min(3,tier+1);
     if (perf.scale <= .76 && perf.ms > 1.25*(view.frameBudget || 16.67)) tier = Math.min(3,tier+1);
+    if (perf.slow) tier = Math.max(2, tier);
     if (dsim.tier === tier) { dsim.nextTier = null; return; }
     if (dsim.tier != null && dsim.alive) {
       if (dsim.nextTier !== tier) { dsim.nextTier=tier; dsim.changeAt=now+750; return; }
@@ -4891,18 +4965,25 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     litNow.k = moon ? n.moonK * (n.el === undefined ? 1 : Math.max(0, Math.min(1, (-9 - n.el) / 3))) : 0;     // (view.sun stays 2 degrees up at night)
   }
   function advance(G, sun, dens, rain, load = 0) {
-    const now = performance.now();
+    const now = performance.now(), rare = perf.slow ? 2 : 1;
     // fw: the blend's own fraction (on past 1, carried along the wind, while the next volume is late); f: the newest's share
     const fw = blendFrac(now), f = Math.min(1, fw), share = shareOf(fw);
-    const lit = buildLight(G, sun, dens, rain, f < 1);
+    // (a new volume, setVolume's stage: its frame its nests if they moved, then the nests, then the light, then the box.
+    // A twentieth of a second's work on a weak GPU, once a second, was one long frame)
+    let stage = mixSt.stage ? mixSt.stage++ : 0;
+    const lit = buildLight(G, sun, dens, rain, f < 1, stage === 1 || stage === 2);
+    if (stage < 3 && lit) stage = 0;                          // (the sun moved on meanwhile: everything at once)
+    if (stage === 1 && !mixSt.keep) mixSt.stage = 3;          // (its nests are done now)
+    if (stage === 3 || stage === 1 && mixSt.keep) return;
+    if (!stage || stage === 4) mixSt.stage = 0;
     // A blend pass over everything costs ~12 ms even on a fast GPU with a tornado's nests in the box (some ten
     // million points, carried along the wind), far too much 30 times a second -- a laptop fell to 20 fps.  So the
     // box (500 m cells: its cloud moves a few metres between passes) at most every MIX_MAIN ms, the nests (the
     // tornado: faster, finer) every MIX_INS ms, never both in one frame; everything at once when a volume comes in
     // or the light changed.
     const all = mixSt.dirty || lit;
-    const mainDue = all || (fw !== mixSt.fMain && now - mixSt.atMain >= MIX_MAIN * (1 + load * 0.4));
-    const insDue = all || (!mainDue && fw !== mixSt.fIns && now - mixSt.atIns >= MIX_INS * (1 + load * 0.15));
+    const mainDue = stage ? stage === 4 : all || (fw !== mixSt.fMain && now - mixSt.atMain >= MIX_MAIN * rare * (1 + load * 0.4));
+    const insDue = stage ? stage < 3 : all || (!mainDue && fw !== mixSt.fIns && now - mixSt.atIns >= MIX_INS * rare * (1 + load * 0.15));
     if (!mainDue && !insDue) return;
     if (mainDue) {
       const { nx, ny, nz } = mixSt.dims;
@@ -4941,7 +5022,7 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
   // channels: the march has no texture unit left.  1. a block's voxels, with a margin for the filters: any cloud, rain
   // enough to count, dust.  2. the domain warp's reach (in a nest's middle its own, near its sides the box's).
   // 3. the distance along x, y, z in turn.  4. into the two channels.  Not built: 0, the march's own steps.
-  const occ = { ok: false, M: 1, seen: null, reach: null, put: null, fbo: null, a: [], b: [], main: '', ins: '', steps: 0 };
+  const occ = { ok: false, M: 1, seen: null, reach: null, put: null, fbo: null, a: [], b: [], main: '', ins: '', steps: [0, 0, 0, 0] };
   function occSources() {
     // several layers a draw (8 on Direct3D 11, 4 at the least)
     const M = occ.M = Math.min(8, gl.getParameter(gl.MAX_DRAW_BUFFERS), gl.getParameter(gl.MAX_COLOR_ATTACHMENTS));
@@ -4965,7 +5046,7 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
   function occUpdate(G, view) {
     if (!occ.ok) return;
     const rain = occRain(view), ins = head.insets || [], db = dsim.alive && dsim.box;
-    const key = [loadSeq, rain, view.detail, view.density > 0, db ? dsim.box.join() : ''].join('/');
+    const key = [rain, view.detail, view.density > 0, db ? dsim.box.join() : ''].join('/');
     const main = key + mixSt.atMain, nest = key + mixSt.atIns;
     const cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2;
     const unit = b => [(b[0] / 1000 - cx) * G.k, (b[1] / 1000 - cy) * G.k, (b[2] / 1000 - cx) * G.k, (b[3] / 1000 - cy) * G.k];
@@ -4974,11 +5055,15 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
       occBuild(4, volTex, mixSt.dims || head, [-G.sx / 2, -G.sy / 2, G.sx / 2, G.sy / 2], G.sz, all);
       occ.main = main;
     }
-    // (the dust moves on by itself between the nests' blends: never more than one of its steps behind)
-    if (ins.length && (nest !== occ.ins || db && dsim.steps - occ.steps >= 2)) {
-      ins.forEach((s, i) => occBuild(i, insTex[i], s, unit(s.box), s.ztop / 1000 * G.k, all));
-      occ.ins = nest; occ.steps = dsim.steps;
-    }
+    // (the dust moves on by itself between the nests' blends: never more than one of its steps behind.  Every other nest
+    // on every other step then, half the work in a frame)
+    const blended = nest !== occ.ins;
+    ins.forEach((s, i) => {
+      if (!blended && !(db && dsim.steps - occ.steps[i] >= (perf.slow ? 4 : 2))) return;
+      occBuild(i, insTex[i], s, unit(s.box), s.ztop / 1000 * G.k, all);
+      occ.steps[i] = dsim.steps - (blended ? i & 1 : 0);
+    });
+    if (ins.length) occ.ins = nest;
   }
   // The box's cell as a share of it, for the cloud's sub-grid shape: the finest this box has had.  A priority step to
   // fewer points must not resize the warp and its noise in one frame.
@@ -5138,7 +5223,7 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
 
   // the light volumes: the newest volume's (lightB) when it comes in, and both ends of a blend under way when the sun
   // or the sliders change.  True when one was built (the blend's mix then runs again).
-  function buildLight(G, sun, dens, rain, blending) {
+  function buildLight(G, sun, dens, rain, blending, wait) {      // (wait: a new volume's light in a later frame)
     const key = [airOn, skyOn, head.nx, head.ny, head.nz, ...sun.map(v => v.toFixed(3)), dens, rain, G.sx, G.sy, G.sz].join('/');
     if (key !== lightKey) {
       lightInto(lightB, volB, G, sun, dens, rain);
@@ -5146,7 +5231,7 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
       lightKey = key; mixSt.lightB = loadSeq;
       return true;
     }
-    if (mixSt.lightB !== loadSeq) {
+    if (mixSt.lightB !== loadSeq && !wait) {
       lightInto(lightB, volB, G, sun, dens, rain);
       mixSt.lightB = loadSeq;
       return true;
@@ -5168,13 +5253,8 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     gl.uniform3f(u.sunDir, ...sun);
     gl.uniform3f(u.lres, nx, ny, nz);
     gl.uniform1f(u.density, dens); gl.uniform1f(u.rain, rain); gl.uniform1f(u.dnRho, airOn); gl.uniform1f(u.litSky, skyOn);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, lightFbo);
-    gl.viewport(0, 0, nx, ny);
-    for (let k = 0; k < nz; k++) {
-      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, dst, 0, k);
-      gl.uniform1f(u.layer, k);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    }
+    u.isFloat = true;                              // (its layer uniform)
+    drawLayers(u, dst, nx, ny, nz, lightFbo);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -5653,10 +5733,12 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
   }
 
   let wildNow = null;                              // (the view, when it has view.wild: wild.js)
-  const wildCtx = (view, G, VP, eye, W, H) => ({ gl, vao, gb, s: G.k / 1000, VP, eye, W, H, view, noise: noiseTex, clouds: wildClouds });
+  const wildCtx = (view, G, VP, eye, W, H) => ({ gl, vao, gb, s: G.k / 1000, VP, eye, W, H, view, noise: noiseTex, clouds: wildClouds, dust: () => wildDust(view) });
   // the clouds as shown, for the smoke's order with them: the box (first) and its nests, their places in world m
-  const wildClouds = () => (!head || !box ? [] : [{ tex: volTex, light: lightTex, box: box.map(v => v * 1000), top: head.ztop },
-    ...(head.insets || []).slice(0, 4).map((s, i) => ({ tex: insTex[i], box: drawnBox(s, i), top: s.ztop }))]);
+  const wildClouds = () => (!head || !box ? [] : [{ tex: volTex, light: lightTex, box: box.map(v => v * 1000), top: head.ztop, cell: (box[2] - box[0]) * 1000 * boxCell()[0] },
+    ...(head.insets || []).slice(0, 4).map((s, i) => ({ tex: insTex[i], box: drawnBox(s, i), top: s.ztop, cell: (s.box[2] - s.box[0]) / s.nx }))]);
+  // and the tornado's dust, as cloudUniforms gives it to the cloud pass
+  const wildDust = view => { const k = view.tdust === undefined ? 1 : view.tdust; return dsim.alive && dsim.box && k > 0 ? { tex: dsim.tex[dsim.cur], box: dsim.box, k: k * DS.EXT } : null; };
   function drawGeometry(G, VP, eye, sun, cars, wet, showTrees, wimg, fov, tw, lampK, gfx) {
     bldPump();
     // The tile renderer shares this context. Restore write masks before clearing geometry.
@@ -6340,8 +6422,11 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     const reactive = { flash, light: relit > 0, xfade: xfade > 0 ? 1 - mixSt.f : 0, nest, mix: seqNew && !!p };
     // Automatic: the GPU time for the clouds' own scale (step -> autoScale).  While the dynamic scale is down it is
     // given a neutral time unless over budget, so the clouds' scale goes down first and comes back up last
-    const budgetMs = view.frameBudget || 16.67;
-    const gpuMs = !perf.ext || !(perf.ms > 0) ? null : perf.scale < 1 && perf.ms <= budgetMs ? 0.9 * budgetMs : perf.ms;
+    const budgetMs = targetMs(view);
+    // (no timer: Safari, Firefox.  The time between frames says when it is too slow, never how much is left: at full rate and
+    // full resolution a step up is tried, and autoScale waits longer after each that fails)
+    const ms = perf.ext ? perf.ms : perf.ms > 1.24 * budgetMs ? perf.ms : (perf.scale < 1 || perf.ms > 1.06 * budgetMs || now < perf.down + 3 * perf.wait ? 0.9 : 0.7) * budgetMs;
+    const gpuMs = !(perf.ms > 0) ? null : perf.scale < 1 && ms <= budgetMs ? 0.9 * budgetMs : ms;
     return {
       mode, cloudScale: view.cloudScale === undefined ? 'mode' : view.cloudScale, W, H, now,
       camCut: view.camCut || null, eye: view.eye, tgt: view.target, box: box.slice(),   // (no fov: its 3 % rule is ours at 10 %)
@@ -6468,9 +6553,18 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
   // view: { eye, target, up (world m / unit), fov, sun [x, y, z], scale, density, rain, wet, quality, blend }
   // Sample GPU time asynchronously. Fall back to frame intervals where timer
   // queries are unavailable. Never increase resolution above the user's setting.
-  const perf = {scale:1, ms:0, raw:0, gap:0, last:0, change:0, count:0, over:0, pending:null};
+  const perf = {scale:1, ms:0, raw:0, gap:0, last:0, change:0, count:0, over:0, pending:null, up:-1e9, down:-1e9, wait:3500, slow:false, jitter:9, at30:false};
+  // the time a frame may take: the frame limit's, or a screen's that gives the page no more than 30 a second
+  const targetMs = view => Math.max(perf.at30 ? 33.4 : 0, view.frameBudget || 16.67);
+  // No timer, and at two steps down still exactly 30 a second, frame after frame: that is the browser's pace (Safari in Low
+  // Power Mode, a 30 Hz screen), not the GPU's, and less resolution buys nothing
+  function screenAt30(gap) {
+    if (!(gap>0 && gap<250)) return;
+    perf.jitter = .9*perf.jitter+.1*Math.abs(gap-33.33);
+    if (perf.scale<=.75 && perf.jitter<1.5) perf.at30=true; else if (perf.ms>0 && perf.ms<25) perf.at30=false;
+  }
   function budget(view) {
-    const now = performance.now(), target = view.frameBudget || 16.67;
+    const now = performance.now(), target = targetMs(view);
     if (perf.ext === undefined) perf.ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
     const ext=perf.ext;
     let ms=0;
@@ -6485,13 +6579,21 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     perf.last=now;
     // A frame cannot keep the GPU longer than the time between frames; a Mac's timer said 122 ms at 25 frames a second.
     if (ext && ms>0) { perf.raw=ms; ms=Math.min(ms,Math.max(perf.gap,gap)); }
+    if (!ext) screenAt30(gap);
     if (ms>0 && ms<500) {
       perf.ms = perf.ms ? .85*perf.ms+.15*ms : ms;
       if (++perf.count >= 8 && now >= perf.change) {
         let direction=perf.ms>target*1.24 ? -1 : perf.ms<target*(ext ? .82 : 1.06) ? 1 : 0;
-        if (direction<0 && perf.hold) direction=0;   // (3.4.8) Automatic temporal clouds: their own scale goes down first
-        const scale=Math.max(.625,Math.min(1,perf.scale+direction*.125));
+        const far = perf.ms>target*2.2;              // (a long way over: two steps at once, and with the clouds)
+        if (direction<0 && perf.hold && !far) direction=0;   // (3.4.8) Automatic temporal clouds: their own scale goes down first
+        if (direction>0 && now < perf.down+perf.wait*(ext ? 1 : 3)) direction=0;      // (no timer: a try in the dark)
+        // (view.leastScale, a Mac at 720p: down to half where it is short of 27 frames a second, and back, after 10 s at the least, once 1.56 x the pixels fit)
+        const least=perf.slow && far || perf.scale<.625 ? Math.min(.625,view.leastScale || .625) : .625;
+        if (perf.scale<.625 && direction>=0) direction=perf.ms<target*1.2 && now>=perf.down+3*perf.wait ? 1 : 0;
+        const scale=Math.max(least,Math.min(1,perf.scale+direction*(direction<0 && far ? .25 : .125)));
         if (scale!==perf.scale) {
+          // (a step up that did not last: the next one waits twice as long, 5 minutes at the most, or it goes up and down for good)
+          if (direction<0) { if (now-perf.up<15000) perf.wait=Math.min(300000,2*perf.wait); perf.down=now; } else perf.up=now;
           perf.scale=scale; perf.count=0; perf.change=now+(direction<0?1200:3500);
         }
       }
@@ -6499,8 +6601,16 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     // since when the GPU has been over its time with no lower resolution left to go to (a second without a frame: anew)
     const over = gap<1000 && perf.ms>target*1.24 && (view.dynRes===false || perf.scale<=.625);
     perf.over = over ? perf.over || now : 0;
+    // Short of time at the lowest resolution for 1.5 s: what is the same work at any resolution (the blends, the clear
+    // distances, the dust) is done half as often, or a slow GPU does all of it in every frame.  Until it is back near full
+    if (view.dynRes!==false && perf.over && now-perf.over>1500) perf.slow=true; else if (view.dynRes===false || perf.scale>.8) perf.slow=false;
+    // and since when it has been drawn at the lowest dynamic resolution, in time there or not (game.js macLines)
+    const low = gap<1000 && (view.dynRes===false ? over : perf.scale<=.625);
+    perf.low = low ? perf.low || now : 0;
     return perf.scale;
   }
+  // another size to draw at: the dynamic resolution begins again at the top (or lower: a GPU known to be short of time)
+  function budgetAnew(scale = 1) { perf.scale = scale; perf.ms = perf.count = perf.low = perf.over = 0; perf.up = perf.down = -1e9; perf.wait = 3500; perf.change = performance.now() + 1200; }
   // what the bug report says of the last frame
   let shown = null;
   function drawn() {
@@ -6514,11 +6624,12 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     if (!gl) return;
     const dbgR = dbgOf(view), dbgV = !!(dbgR && dbgR.code);      // (developer: cloudOff, cloudView)
     if (dbgV) view = { ...view, gfx: false, blend: 0, temporal: 'off' };
-    // the picture's size: the window's pixels (Resolution: Window size), or a fixed height (720p .. 2160p) scaled to fill
+    // the picture's size: the window's pixels (Resolution: Window size; at most view.autoLines high, if given), or a fixed height (720p .. 2160p) scaled to fill
     // the window, times the render scale and, with Dynamic resolution, the GPU budget's own scale
     setStill(!!view.still);
     const dyn = budget(view), scale = view.scale * (view.dynRes === false ? 1 : dyn);
-    const resH = +view.res, dpr = resH > 0 ? Math.min(resH / Math.max(1, cv.clientHeight), 2) : Math.min(window.devicePixelRatio || 1, 2);
+    if (perf.slow && view.nestStep > 0) view = { ...view, nestStep: 1.5 * view.nestStep };       // (longer steps in the tornado's nests)
+    const resH = +view.res, dpr = resH > 0 ? Math.min(resH / Math.max(1, cv.clientHeight), 2) : Math.min(window.devicePixelRatio || 1, 2, view.autoLines > 0 ? view.autoLines / Math.max(1, cv.clientHeight) : 2);
     const W = Math.max(1, Math.round(cv.clientWidth * dpr * scale));
     const H = Math.max(1, Math.round(cv.clientHeight * dpr * scale));
     if (!cv.clientWidth || !cv.clientHeight || gl.isContextLost()) { historyReady = false; return; }
@@ -6749,7 +6860,7 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     for (let j = 0; j < out.length; j++) out[j] = px[4 * j];
     return { nx: h.nx, ny: h.ny, data: out };
   }
-  return { init, prepare, mainReady, startLog: () => boot.log, hideDecals: b => { noDecals = !!b; }, frames: () => framesDrawn, cloudDebug, clearDust, debrisWind, debrisSources, gpuMs: () => perf.ext ? perf.ms : 0, overFor: () => perf.over ? perf.last - perf.over : 0, drawn, temporalStats, temporalPreparing, resetTemporal, setVolume, setFar, farInfo: () => farV.map(s => s.head && { box: s.head.box, nx: s.head.nx, ny: s.head.ny, nz: s.head.nz }), blending: () => mixSt.f < 1, motion, _gb: () => gb, _peek,
+  return { init, prepare, mainReady, startLog: () => boot.log, hideDecals: b => { noDecals = !!b; }, frames: () => framesDrawn, cloudDebug, clearDust, debrisWind, debrisSources, gpuMs: () => perf.ext ? perf.ms : 0, lowFor: () => perf.low ? perf.last - perf.low : 0, budgetAnew, overFor: () => perf.over ? perf.last - perf.over : 0, drawn, temporalStats, temporalPreparing, resetTemporal, setVolume, setFar, farInfo: () => farV.map(s => s.head && { box: s.head.box, nx: s.head.nx, ny: s.head.ny, nz: s.head.nz }), blending: () => mixSt.f < 1, motion, _gb: () => gb, _peek,
            _step: () => { mixSt.dirty = true; advance(geometry(), [0.5, 0.3, 0.81], 1, 1); }, setRoads, setTrees, setBuildings, setLamps, setPowerFlashes, setDebris, setDecal, setCarDecal, dropPart, frame, gpuDebris, _gdeb, _dust, _dustTune: o => { Object.assign(DS, o); dsim.windDirty = true; return { ...DS }; }, cloudBase, cloudAt, terrain, project, sample, sampleHail, head: () => head, box: () => box, gl: () => gl };
 })();
 window.Render = Render;

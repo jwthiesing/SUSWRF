@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import math
+import sys
 import threading
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -142,7 +143,8 @@ def fetch_hour(cycle: _dt.datetime, fh: int, progress=None) -> dict:
     try:
         import eccodes
     except Exception as exc:
-        raise RuntimeError("the HRRR decoder (eccodes) is not installed: run Setup.cmd once more") from exc
+        setup = "bash Atmos-WRF-Mac.command --setup" if sys.platform == "darwin" else "Setup.cmd"
+        raise RuntimeError(f"the HRRR decoder (eccodes) is not installed: run {setup} once more") from exc
     u = url(cycle, fh)
     idx = _get(u + ".idx", timeout=30).decode().splitlines()
     recs = [line.split(":") for line in idx if line.strip()]

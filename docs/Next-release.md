@@ -1,0 +1,39 @@
+<!-- Goes to the top of CHANGELOG.md with the version number. Its first line must stay a version: update.py reads it. -->
+
+# Not released yet | Macs, and smoother chase graphics
+
+### Macs (experimental)
+
+- SUS-WRF runs on Macs with Apple Silicon (M1 or newer). `Atmos-WRF-Mac.command` is a new launcher that sets it up, starts it and installs new releases. You need Python 3.13 and Apple's Command Line Tools first: see the README.
+- The model runs on the processor. `bash Atmos-WRF-Mac.command --gpu` runs it on the Mac's GPU instead. That is new and still being tested.
+- Chase mode draws at 1080p on a Mac and drops to 720p if the Mac can't keep up. You can also pick 1440p, 1080p or 720p in **Menu > Display > Resolution**.
+- The Mac setup has the HRRR decoder, and chase mode's internet link downloads Cloudflare's `cloudflared` when it is first switched on.
+- The physics suites are not available on a Mac yet. Runs use the built-in core.
+- Thompson microphysics works on Macs. The first start makes its lookup tables, which takes about half a minute and 380 MB.
+- Jensen ISHMAEL works on Macs too. The first start downloads its tables (76 MB) from WRF's repository on GitHub.
+- Thompson Hail/Graupel/Aerosol works on Macs. The first run that uses it makes its tables, which takes about a minute and 675 MB.
+- P3 works on Macs. TEMPO can't start on one, so the microphysics menu leaves it out there. A setup from another computer that uses it runs Milbrandt-Yau instead.
+- WSM7 (only in old saved setups) can't run on a Mac's GPU: with `--gpu` the processor runs its main part.
+
+### Chase graphics
+
+- **Temporal clouds** is now on Automatic for everyone who has not saved display settings. It was Off. Saved settings stay as they are.
+- A new storm volume is prepared over several frames, so there is less stutter once a second.
+- On a computer that is far too slow, quality drops faster. After a step up that did not hold, it waits longer before the next one.
+- Browsers that don't report the GPU's time now lower the quality too when they are slow.
+- Smoke, flames, sparks and the fire's glow no longer show through a tornado, its dust, rain or cloud in front of them.
+- With Temporal clouds off, storms no longer show stray white specks at cloud edges.
+
+### Microphysics, on every system
+
+- The microphysics menu uses the names in the WRF Users' Guide.
+- Thompson Hail/Graupel/Aerosol now starts with its aerosols. Before, it ran without them, with far too few cloud drops.
+- Thompson Aerosol-aware (the default) and Thompson Hail/Graupel/Aerosol can start from WRF's monthly aerosols for the run's place and date, so storms form in cleaner or dirtier air as they would there. On a Mac the first start downloads the file (155 MB). Elsewhere a run uses it if it is in `runtime/home/.gpuwm/wif`, and otherwise takes the same made-up profile as before.
+- Air that blows in through a domain's edges now carries aerosols. Before, it carried none, and a long run slowly lost them. NSSL's and WDM6's cloud nuclei no longer fade at the edges either.
+- Storm and tornado zooms now pass on everything NSSL, P3, Jensen ISHMAEL and Thompson Hail/Graupel/Aerosol keep about their particles: numbers, volumes and shapes. Before, only part of it was passed on, and rain, graupel or hail in a zoom could get an impossible size or density.
+
+### Known limits
+
+- Tested on one Mac, an M5 Pro. Slower Macs were only simulated.
+- These changes were not tested on Windows or Linux.
+

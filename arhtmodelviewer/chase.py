@@ -23,10 +23,13 @@ import atexit
 import json
 import math
 import os
+import platform
 import re
 import secrets
 import shutil
 import subprocess
+import sys
+import tarfile
 import threading
 import time
 import urllib.parse
@@ -979,15 +982,46 @@ def allowed(path: str, method: str, token: str | None) -> bool:
 # (server._tunneled: the forwarding headers and the Host) and lets them have chase mode only, like any other
 # computer.  cloudflared is found on the PATH or fetched once (GitHub, ~60 MB) into output/cache/tools.
 CLOUDFLARED_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+CLOUDFLARED_MAC = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz"
+CLOUDFLARED_SIGNED = 'anchor apple generic and certificate leaf[subject.OU] = "68WVV388M8"'      # Cloudflare Inc.'s Apple developer team
 _TUN = {"proc": None, "url": "", "state": "off", "error": ""}
 _TUN_LOCK = threading.Lock()
 _TUN_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+
+
+def _mac_cloudflared() -> str:
+    """The Mac program, fetched once and used only with Cloudflare's own signature on it."""
+    exe = OSM_CACHE.parent / "tools" / "cloudflared"
+    if not exe.is_file():
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        part = exe.with_suffix(".part")
+        try:
+            with urllib.request.urlopen(CLOUDFLARED_MAC, timeout=180) as r, tarfile.open(fileobj=r, mode="r|gz") as t:
+                for m in t:
+                    if m.isfile() and m.name.rsplit("/", 1)[-1] == "cloudflared":
+                        with open(part, "wb") as f:
+                            shutil.copyfileobj(t.extractfile(m), f)
+                        break
+            if not part.is_file():
+                raise RuntimeError("Cloudflare's download did not have cloudflared in it")
+            if subprocess.run(["/usr/bin/codesign", "--verify", "--strict", f"-R={CLOUDFLARED_SIGNED}", str(part)],
+                              capture_output=True).returncode:
+                raise RuntimeError("the cloudflared that was downloaded is not signed by Cloudflare, so it was not used")
+            part.chmod(0o755)
+            os.replace(part, exe)
+        finally:
+            part.unlink(missing_ok=True)
+    return str(exe)
 
 
 def _cloudflared() -> str:
     found = shutil.which("cloudflared")
     if found:
         return found
+    if sys.platform == "darwin" and platform.machine() == "arm64":
+        return _mac_cloudflared()
+    if os.name != "nt":                                         # (the download below is the Windows program)
+        raise RuntimeError("install cloudflared first, then switch the internet link on again")
     exe = OSM_CACHE.parent / "tools" / "cloudflared.exe"
     if not exe.is_file():
         exe.parent.mkdir(parents=True, exist_ok=True)

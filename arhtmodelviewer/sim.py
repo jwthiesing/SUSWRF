@@ -14,6 +14,7 @@ import math
 import os
 import queue
 import random
+import sys
 import threading
 import time
 import traceback
@@ -417,7 +418,7 @@ def restart_after_gpu_fault(sim, exc: BaseException) -> None:
         threading.Timer(3.0, os._exit, args=(RESTART_CODE,)).start()
     else:
         sim.error = (f"GPU error: {text}. Restart SUS-WRF to use the GPU again "
-                     f"(close the window and start Atmos-WRF.cmd).\n" + (sim.error or ""))
+                     f"(close the window and start {'Atmos-WRF-Mac.command' if sys.platform == 'darwin' else 'Atmos-WRF.cmd'}).\n" + (sim.error or ""))
 
 
 def free_gpu() -> None:
@@ -1041,7 +1042,8 @@ class Simulation:
     def _suite(self, ph: dict):
         """The physics suite to run, or None for the built-in core: a suite with Thompson needs its tables, and
         suites are untested on the CPU backend -- without either, the run takes the built-in core (the
-        land-cover friction and Thompson-aerosol, or Milbrandt-Yau without tables) and says so."""
+        land-cover friction and Thompson-aerosol, or Milbrandt-Yau without tables) and says so.
+        ``ARHTMODELVIEWER_TEST_SUITES=1`` lets them through on the CPU and on a Mac's GPU, to test them."""
         sid = ph.get("suite") or None
         if not sid:
             return None
@@ -1049,15 +1051,28 @@ class Simulation:
         from .environment import physics_suites
         suite = next((x for x in physics_suites() if x["id"] == sid), None)
         why = None
-        if backend.is_cpu():
+        if backend.is_cpu() and not self._test_suites():
             why = "physics suites are not tested on the CPU backend"
+        elif backend.on_metal() and not self._test_suites():
+            why = "physics suites are not tested on a Mac's GPU yet"
         elif suite is not None and suite["mp_physics"] in (8, 28) and not self._thompson_tables():
-            why = "its Thompson lookup tables are not installed (run Setup.cmd again)"
+            why = f"its Thompson lookup tables are not installed ({self._get_tables()})"
         if why:
             self.notes.append(f"physics suite {suite['label'] if suite else sid} not used: {why}; "
                               "this run uses the built-in core")
             return None
+        if backend.plain_paths():
+            from .cpu import hostlib
+            hostlib.whole_fields()
         return sid
+
+    @staticmethod
+    def _test_suites() -> bool:
+        return os.environ.get("ARHTMODELVIEWER_TEST_SUITES", "") not in ("", "0")
+
+    @staticmethod
+    def _get_tables() -> str:
+        return ("python -m arhtmodelviewer.maketables makes them" if sys.platform == "darwin" else "run Setup.cmd again")
 
     @staticmethod
     def _thompson_tables() -> bool:
@@ -1068,10 +1083,34 @@ class Simulation:
         mp = int(ph.get("mp_physics", 28) or 28)
         if mp in (8, 28):
             if not self._thompson_tables():
-                self.notes.append("Thompson's lookup tables are not installed (run Setup.cmd again): "
-                                  "this run uses Milbrandt-Yau 2-moment instead")
+                self.notes.append(f"Thompson's lookup tables are not installed ({self._get_tables()}): "
+                                  "this run uses Milbrandt-Yau Double-moment 7-class instead")
                 return self.MP_FALLBACK
+        from . import backend
+        from .environment import MICROPHYSICS, MP_NOT_ON_METAL, mp_not_on_this_mac
+        if mp in MP_NOT_ON_METAL and backend.on_metal():
+            self.notes.append(f"{MICROPHYSICS[mp]} microphysics cannot run on a Mac's GPU: its main part runs on the processor")
+        if sys.platform == "darwin" and mp in mp_not_on_this_mac() and not self._test_suites():
+            self.notes.append(f"{MICROPHYSICS[mp]} microphysics is not available on a Mac: "
+                              "this run uses Milbrandt-Yau Double-moment 7-class instead")
+            return self.MP_FALLBACK
+        if mp == 38 and sys.platform == "darwin" and not self._hail_tables():
+            self.notes.append("the lookup tables of Thompson Hail/Graupel/Aerosol could not be made (python -m arhtmodelviewer.maketables --hail "
+                              "says why): this run uses Milbrandt-Yau Double-moment 7-class instead")
+            return self.MP_FALLBACK
         return mp
+
+    def _hail_tables(self) -> bool:
+        """Whether a Mac has the tables of mp_physics 38, made here the first time: a minute, 675 MB beside the classic set, which it needs too."""
+        import subprocess
+        hail = Path(os.environ.get("GPUWM_THOMPSON_HAIL_TABLE_ROOT", "")) / "qr_acr_qg_mp38V1.dat"
+        for there, how in ((self._thompson_tables, []), (hail.is_file, ["--hail"])):
+            if not there():
+                log.info("making the lookup tables of Thompson's microphysics %s: about a minute, once", " ".join(how))
+                done = subprocess.run([sys.executable, "-m", "arhtmodelviewer.maketables", *how], cwd=PROJECT, env={**os.environ, "ARHTMODELVIEWER_BACKEND": "cpu"})
+                if done.returncode or not there():
+                    return False
+        return True
 
     def _tornado_near(self, x: float, y: float) -> bool:
         """Is a tornado followed at the last radar refresh (and found then) within reach of (x, y): its
@@ -3529,9 +3568,10 @@ class Simulation:
             if type(exc).__name__ in ("MissingTableAssets", "TableAssetError"):
                 # gpuwm names its own `gpuwm fetch-tables`, which (run outside the viewer) stages
                 # into the user profile, not runtime\tables where the viewer reads them
-                self.error = ("This microphysics needs lookup tables that are not installed: run Setup.cmd "
-                              "again (TEMPO: \"Setup.cmd tempo\" from a command prompt in the folder), then "
-                              f"start the run again.\n{self.error}")
+                how = (self._get_tables() if sys.platform == "darwin" else "run Setup.cmd again (TEMPO: "
+                       "\"Setup.cmd tempo\" from a command prompt in the folder)")
+                self.error = ("This microphysics needs lookup tables that are not installed: "
+                              f"{how}, then start the run again.\n{self.error}")
             log.exception("simulation failed")
             faulted = gpu_fault(exc)
             if faulted:

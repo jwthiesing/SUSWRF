@@ -41,6 +41,9 @@ const WorldLink = (() => {
       globalThis.CHASE_WORLD = { gl, lat, lon, workerUrl: '/static/js/chase/world/tileworker.js', landmarks: lm };
       await import('/static/js/chase/world/world.js');
       st.W = globalThis.ChaseWorld;
+      // the map's own sky is drawn first and never shown (render.js mergeWorld keeps only what has a depth): not drawn
+      const sky = st.W.scene.children.find(o => o.renderOrder === -1000);
+      if (sky) sky.visible = false;
     } catch (e) { st.err = e.message || String(e); console.warn('chase: detailed map failed', e); }
     st.loading = false;
   }

@@ -1,5 +1,5 @@
-"""Atmos-WRF on Linux and WSL2: updates this folder to the newest GitHub release when the app starts (called by
-Atmos-WRF-AMD.sh).  The same rules, .update folder and exit codes as update.ps1, which does it on Windows.
+"""Atmos-WRF on Linux, WSL2 and Macs: updates this folder to the newest GitHub release when the app starts (called by
+Atmos-WRF-AMD.sh and Atmos-WRF-Mac.command).  The same rules, .update folder and exit codes as update.ps1, which does it on Windows.
 
     python3 update.py [--project FOLDER] [--url URL] [--port 8830]
 
@@ -25,7 +25,9 @@ from pathlib import Path
 
 URL = "https://github.com/HoneycuttWX/SUSWRF"
 KEEP = {"output", "runtime", "setups", "config", ".update", ".git"}
-NEEDED = ("Atmos-WRF-AMD.sh", "arhtmodelviewer/__init__.py")
+MAC = "Atmos-WRF-Mac.command"
+ON_MAC = sys.platform == "darwin"
+NEEDED = ("arhtmodelviewer/__init__.py",) if ON_MAC else ("Atmos-WRF-AMD.sh", "arhtmodelviewer/__init__.py")
 VERSION = r"\d+(?:\.\d+){1,3}"
 
 
@@ -77,6 +79,7 @@ class Swap:
         self.project, self.work = project, project / ".update"
         self.new, self.previous = self.work / "new", self.work / "previous"
         self.journal = self.work / "journal.txt"            # there only while files are being swapped
+        self.no_mac = self.work / "no-mac.txt"              # the tag of the last release seen without the Mac launcher
 
     def shipped(self):
         """What the release replaces: each top-level item, but in data and era5-input only the items it ships."""
@@ -108,9 +111,10 @@ class Swap:
             if there(old) and not is_dir(old):
                 if not there(new):                          # so that a repeat does not take this file for an added one
                     link(live, new)
-                move(old, live)
-                if there(old):                              # not swapped yet: both names were the same file
-                    unlink(old)
+                if there(live) and os.path.samestat(os.lstat(old), os.lstat(live)):
+                    unlink(old)                             # not swapped yet (a Mac may refuse a rename onto itself)
+                else:
+                    move(old, live)
             elif there(old):
                 if there(live):
                     move(live, new)
@@ -194,6 +198,9 @@ def update(project, url, port):
         if not latest or number(latest[1]) <= number(here):
             return 0
         tag, version = latest
+        if ON_MAC and s.no_mac.is_file() and s.no_mac.read_bytes() == tag.encode():
+            print(f"SUS-WRF {version} is out, but not for Macs yet: staying on {here}.")
+            return 0
         print(f"Updating SUS-WRF {here} to {version} (about 60 MB)...", flush=True)
         s.work.mkdir(exist_ok=True)
         lock = lock or take_lock(s.work)
@@ -209,9 +216,17 @@ def update(project, url, port):
         for f in NEEDED:
             if not (s.new / f).is_file():
                 raise ValueError(f"the release has no {f}")
+        if (s.new / MAC).is_file():
+            (s.new / MAC).chmod(0o755)                      # zipfile drops it, and Finder would not start the file
         got = folder_version(s.new)
         if number(got) != number(version):
             raise ValueError(f"release {tag} holds version {got}")
+        # Without the Mac launcher it would leave a Mac with an app that does not run there.  Only here, where the rest of
+        # the release is known to be good, is its tag kept: it is not downloaded again, a later release is.
+        if ON_MAC and not (s.new / MAC).is_file():
+            remove_tree(s.new)
+            s.no_mac.write_bytes(tag.encode())
+            raise ValueError(f"the release has no {MAC}")
 
         remove_tree(s.previous)
         items = s.shipped()

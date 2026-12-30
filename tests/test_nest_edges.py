@@ -1,15 +1,18 @@
-"""A nest's boundary tables made on the GPU (nestedges.py) hold what gpuwm's own host route puts there, bit for bit."""
+"""A nest's boundary tables made on the GPU (nestedges.py) hold what gpuwm's own host route puts there, bit for bit
+(an Apple GPU divides the tendency in binary32: to its last digits)."""
 import hashlib
 import unittest
 
 import numpy as np
 
 try:
+    import arhtmodelviewer                       # noqa: F401 - first: it chooses the backend cupy is
     import cupy as cp
-    from arhtmodelviewer.backend import on_nvidia
+    from arhtmodelviewer.backend import on_metal, on_nvidia
     GPU = on_nvidia() and cp.cuda.runtime.getDeviceCount() > 0
+    METAL = on_metal()
 except Exception:                                # noqa: BLE001 - no CuPy, no card
-    GPU = False
+    GPU = METAL = False
 
 WIDTH, NZ, NY, NX = 5, 7, 23, 31
 
@@ -35,26 +38,36 @@ def air(seed):
             for n, s in shapes.items()}
 
 
-@unittest.skipUnless(GPU, "needs an NVIDIA GPU")
+@unittest.skipUnless(GPU or METAL, "needs an NVIDIA or an Apple GPU")
 class NestEdges(unittest.TestCase):
     def tables(self, st):
         from gpuwm.ingest.lateral_bc import _resident_interval
         served = _resident_interval(st, st.lateral_boundaries.interval_at(self.now))
-        return {(name, side, what): hashlib.sha256(getattr(getattr(field, side), what).get().tobytes()).hexdigest()
+        return {(name, side, what): getattr(getattr(field, side), what).get()
                 for name, field in served.fields.items() for side in ("west", "east", "south", "north")
                 for what in ("value", "tendency")}
+
+    def assertSame(self, here, there, msg=None):
+        here, there = self.tables(here), self.tables(there)
+        self.assertEqual(here.keys(), there.keys(), msg)
+        for k, a in here.items():
+            if METAL and k[2] == "tendency":
+                np.testing.assert_allclose(a, there[k], rtol=3e-7, err_msg=f"{k} {msg}")
+            else:
+                self.assertEqual(hashlib.sha256(a.tobytes()).digest(), hashlib.sha256(there[k].tobytes()).digest(), (k, msg))
 
     def test_same_tables_as_gpuwms_host_route_step_after_step(self):
         from arhtmodelviewer import nestedges
         from arhtmodelviewer.nest import _extract_sides
         here, there = State(), State()
         strips = [_extract_sides(air(k), WIDTH) for k in range(4)]
+        self.assertIsInstance(strips[0], nestedges.Strips)
         for k, (before, after) in enumerate(zip(strips, strips[1:])):
             start, end = 6.0 * k, 6.0 * (k + 1) + 1.0e-3
             self.now = start + 2.0
             nestedges.attach(here, before, after, start, end, WIDTH)
             nestedges.attach(there, before.to_host(), after.to_host(), start, end, WIDTH)
-            self.assertEqual(self.tables(here), self.tables(there), f"step {k}")
+            self.assertSame(here, there, f"step {k}")
 
     def test_an_expired_table_is_refused(self):
         from arhtmodelviewer import nestedges
@@ -77,7 +90,7 @@ class NestEdges(unittest.TestCase):
         nestedges.attach(here, a, b, 0.0, 6.0, WIDTH)
         host = [s.to_host() if isinstance(s, nestedges.Strips) else s for s in (a, b)]
         nestedges._attach_host(there, *host, 0.0, 6.0, WIDTH)
-        self.assertEqual(self.tables(here), self.tables(there))
+        self.assertSame(here, there)
         return a
 
     def test_another_gpuwm_gets_its_own_route(self):
@@ -93,7 +106,7 @@ class NestEdges(unittest.TestCase):
     def test_off_on_amd(self):
         from unittest import mock
         from arhtmodelviewer import nestedges
-        with mock.patch.object(nestedges, "on_nvidia", return_value=False):
+        with mock.patch.object(nestedges, "on_nvidia", return_value=False), mock.patch.object(nestedges, "on_metal", return_value=False):
             self.assertIsInstance(self.one_step(), dict)
 
 

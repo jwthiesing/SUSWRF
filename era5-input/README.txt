@@ -1,6 +1,6 @@
 SUSWRF 3.4.4 | ERA5 input
 
-Launch Atmos-WRF.cmd. Under Atmosphere, choose ERA5 reanalysis.
+Start SUS-WRF. Under Atmosphere, choose ERA5 reanalysis.
 Set the date, UTC start hour and duration, then preview. Online is the default.
 The last hour is inclusive. A 12 h run starting at 12Z needs 13 records through 00Z the next day.
 Internet access to storage.googleapis.com is required for uncached online records.

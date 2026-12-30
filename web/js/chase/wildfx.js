@@ -85,6 +85,48 @@ const WildFx = (() => {
   // (100-400 m) are too wide to hold: the share of it left at a height h there (wild.js lift does the same)
   uniform sampler2D fireT;
   float lift(vec2 u, float h) { return h > 150.0 ? 1.0 : 1.0 - 0.93 * smoothstep(0.01, 0.06, textureLod(fireT, u, 2.0).r) * (1.0 - smoothstep(12.0, 150.0, h)); }`;
+  // ---------------------------------------------------------------- what stands before them
+  // The storm's cloud and rain (the finest nest there) and the tornado's dust, as the cloud pass shows them less their fine
+  // detail: cloud(p) the extinction (1/m) at p (m from the eye), veil() the optical depth along a ray.  The picture's cloud
+  // has no depth to test against, so everything drawn over it asks here how much of it is in front.
+  // cb: a volume's corner from the eye (m), 1 / its sides; ct: its top, its cell (m); dbx, dstK: the dust's box likewise, its
+  // extinction a km at 1 (0: none); vE: the eye's height, the ground's under the dust
+  const VEIL = `
+  uniform highp sampler3D c0, c1, c2, c3, c4, dstT; uniform vec4 cb[5], dbx; uniform vec2 ct[5], vE; uniform int cN; uniform float dens, rainK, dstK;
+  float vStep = 150.0;                                        // a step short enough for the volume last read
+  float cl(highp sampler3D t, vec3 u) { vec2 c = textureLod(t, u, 0.0).rg * 255.0;
+    float w = c.x < 0.5 ? 0.0 : pow(10.0, (c.x - 1.0) / 40.0 - 3.0), r = c.y < 0.5 ? 0.0 : pow(10.0, (c.y - 1.0) / 40.0 - 3.0);
+    return 44.4 * w * smoothstep(0.0, 16.0, c.x) + rainK * 1.2 * r * min(1.0, pow(r / 1.5, 0.9)); }
+  // (render.js dustAt, without its billows)
+  float dst(vec3 p, float z) {
+    float h = max(z - vE.y, 0.0), s = (sqrt(1.0 + 8.0 * h / 1600.0) - 1.0) * 0.5; vec2 u = (p.xy - dbx.xy) * dbx.zw, e = min(u, 1.0 - u);
+    if (s > 1.0 || min(e.x, e.y) < 0.0) return 0.0;
+    vec4 c = textureLod(dstT, vec3(u, s), 0.0); e = smoothstep(vec2(0.0), vec2(0.14), e); c *= e.x * e.y * (1.0 - smoothstep(0.875, 1.0, s));
+    float th = mix(smoothstep(0.8, 3.0, c.r), smoothstep(0.12, 1.45, c.r), smoothstep(32.0, 52.0, length(c.gb)) * (1.0 - smoothstep(100.0, 350.0, h)));
+    return mix(0.2, 1.0, 1.0 - smoothstep(120.0, 500.0, h)) * c.r * (0.03 + 0.97 * th) * mix(0.6, 1.0, th) * dstK;
+  }
+  float cloud(vec3 p) {
+    float z = p.z + vE.x, e = 0.0; vStep = 600.0;
+    for (int j = 1; j <= cN; j++) {                            // (the nests come finest first, after the box: render.js wildClouds)
+      int i = j < cN ? j : 0;
+      vec3 u = vec3((p.xy - cb[i].xy) * cb[i].zw, z / ct[i].x);
+      if (min(u.x, min(u.y, u.z)) < 0.0 || max(u.x, max(u.y, u.z)) > 1.0) continue;
+      e = i == 0 ? cl(c0, u) : i == 1 ? cl(c1, u) : i == 2 ? cl(c2, u) : i == 3 ? cl(c3, u) : cl(c4, u);
+      vStep = clamp(2.5 * ct[i].y, 60.0, 600.0); break;
+    }
+    e *= exp(-z * 1e-3 * (0.096 + 0.0015e-3 * z));
+    if (dstK > 0.0) e += dst(p, z);
+    return e * dens * 1e-3;
+  }
+  // from a to b m along r, j 0..1 where in each step; steps as the volume there needs (a funnel is 100-200 m wide)
+  float veil(vec3 r, float a, float b, float j) {
+    float t = a, x = 0.0, least = (b - a) / 95.0; vStep = 150.0;
+    for (int i = 0; i < 96; i++) {
+      if (t >= b || x > 6.0) break;
+      float ds = min(max(vStep, least), b - t); x += cloud(r * (t + j * ds)) * ds; t += ds;
+    }
+    return x;
+  }`;
   // where there is smoke: a texel for each 8 x 8 x 4 cells, with those next to it
   const OCC = `#version 300 es
   precision highp float; precision highp sampler3D;
@@ -147,23 +189,9 @@ const WildFx = (() => {
     if (k.g > 0.996) discard;
     o = vec4(k, 1.0);
   }`;
-  const MARCH = HEAD.replace('precision highp float;', 'precision highp float; precision highp sampler3D;') + COMMON + LIGHT + SHADOW + `
-  uniform sampler3D oA, oB, noiseT, c0, c1, c2, c3, c4; uniform vec4 cb[5]; uniform float ct[5]; uniform int cN;
-  uniform float div, dens, hazeKm, dayK, expo, pix, rainK; uniform int steps, bare; uniform float grow; uniform vec3 sun, amb, drift; uniform vec2 zr, eyeN;
-  float cl(sampler3D t, vec3 u) { vec2 c = textureLod(t, u, 0.0).rg * 255.0;
-    float w = c.x < 0.5 ? 0.0 : pow(10.0, (c.x - 1.0) / 40.0 - 3.0), r = c.y < 0.5 ? 0.0 : pow(10.0, (c.y - 1.0) / 40.0 - 3.0);
-    return 44.4 * w * smoothstep(0.0, 16.0, c.x) + rainK * 1.2 * r * min(1.0, pow(r / 1.5, 0.9)); }
-  // the storm's cloud and rain at p (1/m): the finest nest there, as the cloud pass shows it
-  float cloud(vec3 p) {
-    float z = p.z + eyeZ, e = 0.0;
-    for (int i = cN - 1; i >= 0; i--) {
-      vec3 u = vec3((p.xy - cb[i].xy) * cb[i].zw, z / ct[i]);
-      if (min(u.x, min(u.y, u.z)) < 0.0 || max(u.x, max(u.y, u.z)) > 1.0) continue;
-      e = i == 0 ? cl(c0, u) : i == 1 ? cl(c1, u) : i == 2 ? cl(c2, u) : i == 3 ? cl(c3, u) : cl(c4, u);
-      break;
-    }
-    return e * dens * exp(-z * 1e-3 * (0.096 + 0.0015e-3 * z)) * 1e-3;
-  }
+  const MARCH = HEAD.replace('precision highp float;', 'precision highp float; precision highp sampler3D;') + COMMON + VEIL + LIGHT + SHADOW + `
+  uniform sampler3D oA, oB, noiseT;
+  uniform float div, hazeKm, dayK, expo, pix; uniform int steps, bare; uniform float grow; uniform vec3 sun, amb, drift; uniform vec2 zr, eyeN;
   const mat3 TURN = mat3(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6);
   float hg(float c, float g) { return (1.0 - g * g) / (12.566 * pow(1.0 + g * g - 2.0 * g * c, 1.5)); }
   vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
@@ -205,7 +233,7 @@ const WildFx = (() => {
         // nothing within a texel of the coarse map: on by one (8 cells across, 4 levels up or down)
         float dz = 0.7 * (exp2(max(k - 4.0, 0.0) / lev.y) * (exp2(4.0 / lev.y) - 1.0)) / lev.x;
         float hop = max(ds, min(7.0 * cell / max(length(r.xy), 1e-4), dz / max(abs(r.z), 1e-4)));
-        if (first < 0.5 && cN > 0) { tc += cloud(r * (t + 0.5 * hop)) * hop; Tc = exp(-tc); }
+        if (first < 0.5 && cN > 0) { tc += veil(r, t, t + hop, jit); Tc = exp(-tc); }
         t += hop; continue;
       }
       // the shapes the grid is too coarse for: billows that ride with the wind and rise, less of them far off
@@ -227,8 +255,8 @@ const WildFx = (() => {
         if (al > 0.0015) {
           if (first > 0.5) {
             first = 0.0; L = light(a, b);
-            if (cN > 0) { float q0 = (t + 0.5 * ds) / 14.0; for (int j = 0; j < 14; j++) tc += cloud(r * (float(j) + jit) * q0) * q0; }
-          } else { L = light(a, b); if (cN > 0) tc += cloud(p) * ds; }
+            if (cN > 0) tc += veil(r, 0.0, t + 0.5 * ds, jit);
+          } else { L = light(a, b); if (cN > 0) tc += ds > 150.0 ? veil(r, t, t + ds, jit) : cloud(p) * ds; }
           Tc = exp(-tc);
           // lit billows: the detail's own slope toward the sun
           float ns = 1.15 * (textureLod(noiseT, (w + sunT) / 1400.0, max(0.0, log2(foot * 64.0 / 1400.0))).b - 0.5) + 0.75 * (textureLod(noiseT, (w + sunT).yzx / 370.0 + 0.7 * n1.bga, l2).b - 0.5);
@@ -243,7 +271,7 @@ const WildFx = (() => {
           S = mix(S, haze, 1.0 - exp(-t * 1e-3 / hazeKm));
           C += Tc * T * al * S; A += Tc * T * al; T *= 1.0 - al;
         }
-      } else if (first < 0.5 && cN > 0) { tc += cloud(p) * ds; Tc = exp(-tc); }
+      } else if (first < 0.5 && cN > 0) { tc += ds > 150.0 ? veil(r, t, t + ds, jit) : cloud(p) * ds; Tc = exp(-tc); }
       t += ds;
     }
     if (A > 0.0) o = vec4(pow(aces(C / A * 0.85 * expo), vec3(1.0 / 2.2)) * A, A);
@@ -271,7 +299,7 @@ const WildFx = (() => {
   const BV = `#version 300 es
   precision highp float; precision highp sampler3D;
   layout(location = 0) in vec4 a; layout(location = 1) in vec4 b;
-  uniform mat4 VP; uniform vec3 eye, rt; uniform float s, k; uniform int hasS; uniform vec2 lean;` + COMMON + `
+  uniform mat4 VP; uniform vec3 eye, rt; uniform float s, k; uniform int hasS; uniform vec2 lean;` + COMMON + VEIL + `
   out vec2 v; out float vd; flat out vec4 vb; flat out float see, size;
   void main() {
     int c = int[6](0, 1, 2, 2, 1, 3)[gl_VertexID];
@@ -284,6 +312,7 @@ const WildFx = (() => {
       vec3 e = a.xyz * (float(i) + 0.5) / 10.0; float h = max(0.0, e.z - gnd(e.xy)), l = lvl(h); vec3 u = uvB(e.xy, h, l);
       tau += 0.4 * inside(u) * lift(u.xy, h) * ext(textureLod(qB, u, 0.0).r * 255.0) * D / 10.0;
     }
+    if (cN > 0 || dstK > 0.0) tau += veil(a.xyz / max(D, 1.0), 0.0, D, 0.5);
     see = exp(-tau) * (b.x < 0.5 ? smoothstep(1350.0, 1500.0, D) : 1.0); vd = length(p) * s; vb = b; size = H;
     gl_Position = see < 0.01 ? vec4(2.0, 2.0, 2.0, 1.0) : VP * vec4(eye + p * s, 1.0);
   }`;
@@ -312,7 +341,7 @@ const WildFx = (() => {
     o = vec4(c * e * 1.15, e * mix(0.8, 0.5, y));
   }`;
   // the fire's light on what stands near it: the brightest of its flames, gathered into a few lamps
-  const GLOW = HEAD + RING + `
+  const GLOW = HEAD + RING + VEIL + `
   uniform sampler2D albT; uniform vec4 lamp[12]; uniform int lamps; uniform float amt;    // lamp: from the eye m, m of flame
   void main() {
     float d = abs(texture(geoT, q * 0.5 + 0.5).r) / s;
@@ -324,6 +353,7 @@ const WildFx = (() => {
     vec4 v; float e = ring(p.xy, v) ? v.b * v.b * step(0.0, v.g) * smoothstep(0.5, 0.9, abs(n.z)) : 0.0;
     if (L + e < 0.004) discard;
     o = vec4(vec3(1.1, 0.24, 0.03) * e + L * vec3(1.0, 0.42, 0.11) * (0.10 + pow(texture(albT, q * 0.5 + 0.5).rgb, vec3(0.8))), 0.0);
+    if (cN > 0 || dstK > 0.0) o *= exp(-veil(ray(), 0.0, d, 0.5));
   }`;
   let P = null, fbo = null, fboTex = null, scarTex = null, scarKey = -1, bva = null, bbuf = null, failed = false;
   const drift = [0, 0]; let last = 0;
@@ -479,6 +509,21 @@ const WildFx = (() => {
     gl.uniform4f(u.lev, ...lev(B.p)); gl.uniform4f(u.code, B.p.lo * B.p.ext, 1 / B.p.k, 0, 0); gl.uniform1f(u.eyeZ, E[2]);
     gl.uniform4f(u.mixK, A === B ? 1 : K.f, A === B ? 0 : gap * K.f, A === B ? 0 : gap * (1 - K.f), 0); gl.uniform2f(u.windS, wv[0], wv[1]);
   }
+  // the clouds and the tornado's dust for VEIL: the five volumes' units and the dust's
+  function veilU(c, u, at) {
+    const gl = c.gl, v = c.view, E = v.eye, cl = c.clouds ? c.clouds() : [], cb = new Float32Array(20), ct = new Float32Array(10).fill(1), d = c.dust ? c.dust() : null;
+    const from = b => [b[0] - E[0], b[1] - E[1], 1 / (b[2] - b[0]), 1 / (b[3] - b[1])];
+    for (let i = 0; i < 5; i++) {
+      const k = cl[i]; bind(gl, u['c' + i], at[i], gl.TEXTURE_3D, k ? k.tex : null);
+      if (k) { cb.set(from(k.box), 4 * i); ct[2 * i] = k.top; ct[2 * i + 1] = k.cell || 200; }
+    }
+    bind(gl, u.dstT, at[5], gl.TEXTURE_3D, d ? d.tex : null);
+    gl.uniform4fv(u.cb, cb); gl.uniform2fv(u.ct, ct); gl.uniform1i(u.cN, Math.min(5, cl.length));
+    gl.uniform1f(u.dens, v.density === undefined ? 1 : v.density); gl.uniform1f(u.rainK, v.rain === undefined ? 1 : v.rain);
+    gl.uniform1f(u.dstK, d ? d.k : 0); if (d) gl.uniform4f(u.dbx, ...from(d.box));
+    gl.uniform2f(u.vE, E[2], d ? (v.wildGround || (() => v.wildGz || 0))((d.box[0] + d.box[2]) / 2, (d.box[1] + d.box[3]) / 2) || 0 : 0);
+  }
+  const fireU = (c, p) => { smokeU(c, p); veilU(c, p.u, [3, 4, 5, 6, 11, 12]); };       // (the flames' and the sprites' other units: 0-2, 7-10, 14)
   function smokeDraw(c, b, dt) {
     const gl = c.gl, v = c.view, w = v.wild, q = tier(v), hw = Math.ceil(c.W / q.div), hh = Math.ceil(c.H / q.div), held = gl.getParameter(gl.FRAMEBUFFER_BINDING);
     const A = K.f < 1 && K.old ? K.old : K.cur, B = K.cur, nt = v.night || { dayK: 1, expo: 1, moonK: 0 }, day = nt.dayK === undefined ? 1 : nt.dayK, E = v.eye;
@@ -493,13 +538,8 @@ const WildFx = (() => {
     const p = P.march, u = p.u;
     common(c, p, b); smokeU(c, p);
     bind(gl, u.noiseT, 8, gl.TEXTURE_3D, c.noise);
-    const cl = c.clouds ? c.clouds() : [], cb = new Float32Array(20), ct = new Float32Array(5).fill(1);
-    for (let i = 0; i < 5; i++) {
-      const k = cl[i]; bind(gl, u['c' + i], 9 + i, gl.TEXTURE_3D, k ? k.tex : null);
-      if (k) { cb.set([k.box[0] - E[0], k.box[1] - E[1], 1 / (k.box[2] - k.box[0]), 1 / (k.box[3] - k.box[1])], 4 * i); ct[i] = k.top; }
-    }
-    gl.uniform4fv(u.cb, cb); gl.uniform1fv(u.ct, ct); gl.uniform1i(u.cN, cl.length);
-    gl.uniform1f(u.div, q.div); gl.uniform1i(u.steps, q.steps); gl.uniform1f(u.grow, q.grow); gl.uniform1i(u.bare, v.world ? 0 : 1); gl.uniform1f(u.dens, v.density === undefined ? 1 : v.density); gl.uniform1f(u.rainK, v.rain === undefined ? 1 : v.rain);
+    veilU(c, u, [9, 10, 11, 12, 13, 15]);
+    gl.uniform1f(u.div, q.div); gl.uniform1i(u.steps, q.steps); gl.uniform1f(u.grow, q.grow); gl.uniform1i(u.bare, v.world ? 0 : 1);
     gl.uniform1f(u.hazeKm, v.haze > 0 ? v.haze : 180); gl.uniform1f(u.dayK, day); gl.uniform1f(u.expo, nt.expo || 1); gl.uniform1f(u.pix, 2 * b.tan[1] / hh);
     gl.uniform3f(u.sun, ...v.sun); gl.uniform3f(u.drift, ...K.drift); gl.uniform2f(u.eyeN, E[0], E[1]);
     const sky = (0.8 + 15.5 * Math.sqrt(Math.max(v.sun[2], 0))) / 12.96, fl = v.flash && v.flash.amb || [0, 0, 0], nk = nt.moonK || 0;
@@ -517,7 +557,7 @@ const WildFx = (() => {
     if (noFlames || typeof Flames === 'undefined') return false;
     const m = c.view.wild.seg && typeof Wild !== 'undefined' && Wild.burnMap ? Wild.burnMap() : null;
     try {
-      if (m && !flames && !(flames = make(c, 'flames', Flames.list(COMMON, UP)))) return false;
+      if (m && !flames && !(flames = make(c, 'flames', Flames.list(COMMON + VEIL, UP)))) return false;
       const on = Flames.prepare(c, flames, m);
       if (m) { const gl = c.gl; gl.bindFramebuffer(gl.FRAMEBUFFER, c.gb.fbo); gl.viewport(0, 0, c.gb.w, c.gb.h); gl.enable(gl.DEPTH_TEST); }
       return on;
@@ -619,7 +659,7 @@ const WildFx = (() => {
       const L = lit3 ? Flames.S.lamps : [];
       if (L.length) {
         const p = P.glow, u = p.u, day = (c.view.night || {}).dayK === undefined ? 1 : c.view.night.dayK, A = new Float32Array(48);
-        common(c, p, b); ringU(c, u);
+        common(c, p, b); ringU(c, u); veilU(c, u, [3, 4, 5, 6, 11, 12]);
         L.forEach((q, i) => A.set([q[0] - E[0], q[1] - E[1], q[2] - E[2], q[3]], 4 * i));
         gl.uniform4fv(u.lamp, A); gl.uniform1i(u.lamps, L.length); gl.uniform1f(u.amt, (1.1 - 0.75 * day) * (0.93 + 0.07 * Math.sin(t * 9) * Math.sin(t * 5.3)));
         bind(gl, u.albT, 0, gl.TEXTURE_2D, c.gb.col);
@@ -628,7 +668,7 @@ const WildFx = (() => {
       }
     }
     if (K.cur) smokeDraw(c, b, dt);
-    if (lit3) Flames.draw(c, smokeU, !!K.cur);
+    if (lit3) Flames.draw(c, fireU, !!K.cur);
     if (w.seg) {
       const list = billboards(w, E, c.view.wildGround || (() => c.view.wildGz));
       if (list.length) {
@@ -639,7 +679,7 @@ const WildFx = (() => {
         gl.bindBuffer(gl.ARRAY_BUFFER, bbuf); gl.bufferData(gl.ARRAY_BUFFER, A, gl.STREAM_DRAW);
         gl.uniformMatrix4fv(u.VP, false, c.VP); gl.uniform3f(u.eye, ...c.eye); gl.uniform3f(u.rt, ...b.rt);
         gl.uniform1f(u.s, c.s); gl.uniform2f(u.res, c.W, c.H); gl.uniform1f(u.t, t); gl.uniform1f(u.k, w.fog ? 0.5 * w.fog.k : 0.00003);
-        gl.uniform1i(u.hasS, K.cur ? 1 : 0); smokeU(c, p);
+        gl.uniform1i(u.hasS, K.cur ? 1 : 0); fireU(c, p);
         gl.uniform1f(u.dayK, (c.view.night || {}).dayK === undefined ? 1 : c.view.night.dayK);
         const wv = Math.hypot(...w.wind), tilt = Math.min(0.55, 0.026 * wv) / Math.max(wv, 0.1); gl.uniform2f(u.lean, w.wind[0] * tilt, w.wind[1] * tilt);
         gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, c.gb.dist); gl.uniform1i(u.geoT, 7);

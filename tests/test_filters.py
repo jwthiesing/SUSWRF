@@ -12,7 +12,7 @@ except Exception:                                # noqa: BLE001 - no card, no Cu
     GPU = False
 
 
-@unittest.skipUnless(GPU, "needs a CUDA card")
+@unittest.skipUnless(GPU, "needs a CUDA card or a Mac's GPU (ARHTMODELVIEWER_BACKEND=metal)")
 class Filters(unittest.TestCase):
     def setUp(self):
         self.rs = cp.random.RandomState(7)
@@ -39,6 +39,7 @@ class Filters(unittest.TestCase):
         self.assertEqual(filters.gaussian_filter(b, sigma=1.0).dtype, cp.float64)
         self.assertTrue(bool((filters.maximum_filter(b, size=3) == ndimage.maximum_filter(b, size=3)).all()))
 
+    @unittest.skipIf(GPU and backend.on_metal(), "watches CuPy's own compiler")
     def test_a_new_width_compiles_nothing(self):
         from cupy.cuda import compiler
         a = self.field(64, 64)

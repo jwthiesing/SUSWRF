@@ -19,6 +19,7 @@ import mimetypes
 import os
 import re
 import socket
+import sys
 import threading
 import time
 import urllib.parse
@@ -32,7 +33,7 @@ import numpy as np
 
 from . import (PROJECT, boundaries, geo, palettes, placefile, polling, products, radar as rd, setups,
                sounding as snd, synoptic)
-from .environment import GRID_PRESETS, MICROPHYSICS, MICROPHYSICS_MENU, physics_suites
+from .environment import GRID_PRESETS, microphysics_menu, physics_suites
 from .library import LIBRARY, pick_folder
 
 log = logging.getLogger(__name__)
@@ -266,6 +267,9 @@ def _sounding_payload(s: snd.Sounding, south: bool = False) -> dict:
 
 
 from .chaseperf import players as _players, weather as _weather, quality as _quality, stats as _stats
+from .perfrec import Recorder as _PerfRecorder
+
+_perf = _PerfRecorder(sim=lambda: APP.sim)      # chase mode's performance recorder (perfrec.py): off until asked for
 
 _air_guard = threading.Lock()
 
@@ -418,6 +422,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ GET
     def do_GET(self):
+        return _perf.timed(self.path, self._get) if _perf.on else self._get()
+
+    def _get(self):
         url = urllib.parse.urlparse(self.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
         path = url.path
@@ -528,13 +535,16 @@ class Handler(BaseHTTPRequestHandler):
                 if backend.is_cpu():                # 15-40x slower than an NVIDIA card: start at 3 km, and on the
                     defaults = {**DEFAULT_SETTINGS, "grid": "3km",          # built-in core (suites untested there)
                                 "physics": {**DEFAULT_SETTINGS["physics"], "suite": ""}}
+                elif backend.on_metal():            # (the suites are untested there too)
+                    defaults = {**DEFAULT_SETTINGS, "physics": {**DEFAULT_SETTINGS["physics"], "suite": ""}}
+                mp_menu, mp_old = microphysics_menu(sys.platform == "darwin")
                 return self._json({"settings": defaults, "cell_bytes": CELL_BYTES,
                                    "backend": backend.describe(), "cpu": backend.is_cpu(),
                                    "grids": {k: {"label": g.label, "dx": g.dx, "nz": g.nz, "dt": g.dt}
                                              for k, g in GRID_PRESETS.items()},
                                    "vcps": rd.VCP_INFO, "products": {k: v[3] for k, v in products.CODECS.items()},
                                    "boundary_kinds": boundaries.KINDS,
-                                   "microphysics": [{"id": k, "label": MICROPHYSICS[k]} for k in MICROPHYSICS_MENU],
+                                   "microphysics": mp_menu, "microphysics_old": mp_old,
                                    "suites": _suites(), "poll": _poll_links()})
             if path.startswith("/tiles/"):
                 # a map tile (tiles.py): fetched from its provider once, then from the cache
@@ -809,6 +819,21 @@ class Handler(BaseHTTPRequestHandler):
         threading.Timer(0.4, os._exit, args=(UPDATE_CODE,)).start()
         return self._json({"ok": True})
 
+    def _perf_post(self, what: str, body):
+        """Chase mode's performance recorder (perfrec.py), for this PC's own page only: it writes files here."""
+        from . import perfrec
+        if not self._is_local():
+            return self._error(403, "only this PC's page records")
+        if not isinstance(body, dict) or int(self.headers.get("Content-Length") or 0) > perfrec.BATCH_MAX:
+            return self._error(400, "too much at once")
+        if what == "start":
+            return self._json(_perf.start())
+        if what == "add":
+            return self._json(_perf.add(body))
+        if what == "stop":
+            return self._json(_perf.stop() if body.get("id") == _perf.id else _perf.state())
+        return self._error(404, "unknown recorder call")
+
     def _state(self):
         sim = APP.sim
         if sim is None:
@@ -817,7 +842,10 @@ class Handler(BaseHTTPRequestHandler):
         cached = getattr(sim, "_cached_info", None)
         if sim.stopping and cached:
             return self._json(dict(cached, status="stopping", speed=0))
+        asked = time.perf_counter()
         got = sim.lock.acquire(timeout=0.05)
+        if _perf.on:
+            _perf.lock_wait("state", time.perf_counter() - asked)
         try:
             info = sim.info()
         except RuntimeError:
@@ -1220,6 +1248,8 @@ class Handler(BaseHTTPRequestHandler):
                 if frozen is None:
                     blob = encode((current, patches))
             released = time.perf_counter()
+            if _perf.on:
+                _perf.lock_wait("volume far" if far else "volume", acquired - start, released - acquired)
             if frozen is not None:
                 blob = encode(frozen)
             encoded = time.perf_counter()
@@ -1760,6 +1790,9 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()               # _send leaves the body out
 
     def do_POST(self):
+        return _perf.timed(self.path, self._post) if _perf.on else self._post()
+
+    def _post(self):
         url = urllib.parse.urlparse(self.path)
         path = url.path
         body = self._body()
@@ -1770,6 +1803,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/update/restart":
                 return self._update_restart(body)
+            if path.startswith("/api/perf/"):
+                return self._perf_post(path[len("/api/perf/"):], body)
             if path == "/api/sounding/load":
                 from .sim import load_sounding
                 spec = body.get("spec", {})
@@ -2246,6 +2281,7 @@ def serve(port: int = 8830, open_browser: bool = True, lan: bool = False):
     except KeyboardInterrupt:
         pass
     finally:
+        _perf.stop("server closed")
         _players.close()
         if APP.sim is not None:
             APP.sim.stop()

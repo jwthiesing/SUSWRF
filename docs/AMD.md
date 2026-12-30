@@ -103,7 +103,7 @@ export LD_LIBRARY_PATH="$ROCM_PATH/lib:${LD_LIBRARY_PATH:-}"
 export CUPY_INSTALL_USE_HIP=1 HCC_AMDGPU_TARGET=gfx1100
 pip install --no-binary=cupy "cupy==14.2.0"
 
-pip install "gpuwm==3.1.2" "eccodes==2.50.0" "netCDF4==1.7.5"
+pip install "gpuwm==3.1.4" "eccodes==2.50.0" "netCDF4==1.7.5"
 ```
 
 `libeccodes-dev` is for reading HRRR weather data. Building CuPy takes a while.

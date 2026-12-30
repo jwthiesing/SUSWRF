@@ -83,7 +83,7 @@ The clear distances add a calculated 18 to 32 MB of graphics memory.
 
 ## Suggested settings for an RTX 4070 Ti
 
-- Temporal clouds: Balanced. Use Off if you prefer the direct image and have GPU time to spare.
+- Temporal clouds: Automatic (the default) or Balanced. Use Off if you prefer the direct image and have GPU time to spare.
 - Local simulation priority: Automatic. Use Simulation Priority if the model falls behind with an Ultra tornado zoom.
 - Cloud resolution: Match mode.
 

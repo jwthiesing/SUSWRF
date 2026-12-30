@@ -61,6 +61,15 @@ FUNNEL_AROUND = 3000.0           # m: the pressure drop is from the mean over a 
 FUNNEL_REACH = 150.0             # m: how far from a tornado's core the lowered threshold reaches (fading out)
 
 
+def _metal():
+    """The Metal backend's own kernels for what follows (metal_interp.py), else None: CuPy's functions."""
+    from . import backend
+    if not backend.on_metal():
+        return None
+    from . import metal_interp
+    return metal_interp
+
+
 def _live_patch(patches, pid):
     """Patch ``pid`` of ``patches`` if it has a state to read now, else None (the radar fields alone): a nest being
     re-placed has none for a moment, and a volume asked for then failed ('NoneType' object has no attribute 'p')."""
@@ -175,6 +184,9 @@ def ground(f, X, Y):
         return None
     gi = cp.asarray((X - f.x0) / f.dx - 0.5, cp.float32)
     gj = cp.asarray((Y - f.y0) / f.dx - 0.5, cp.float32)
+    mi = _metal()
+    if mi:
+        return mi.at(f.hgt[None], np.zeros(1), gj, gi, (gi >= 0) & (gi <= f.nx - 1) & (gj >= 0) & (gj <= f.ny - 1))[0]
     v = cnd.map_coordinates(f.hgt, cp.stack([gj, gi]), order=1, mode="nearest")
     return cp.where((gi >= 0) & (gi <= f.nx - 1) & (gj >= 0) & (gj <= f.ny - 1), v, cp.nan)
 
@@ -278,7 +290,8 @@ def chase_snapshot(fields, patches, box, wind):
         if wind:
             arrays.update((ch, _wind(p,ch)) for ch in ('wu','wv','ww'))
         grids[pid] = N(state=True, detached=arrays, world_x0=lambda x=ox:x, world_y0=lambda y=oy:y)
-    cp.cuda.get_current_stream().synchronize()
+    if not backend.on_metal():               # (there the copies are in the one queue, before anything the model does next)
+        cp.cuda.get_current_stream().synchronize()
     return out, grids
 
 
@@ -353,6 +366,9 @@ extern "C" __global__ void cut_to(float* v, const float* K, int kc, const float*
 """
 
 
+_OUTLINE_MOD: dict = {}
+
+
 def _outlines(v, a, K, J, I, zh, zv):
     """The cloud ``v`` (nz, ny, nx; g/kg, the plain blend) of levels ``a`` at the level coordinates ``K`` (a 1-D or
     3-D array), J, I (2-D): its outline carried from level to level (see above).  In place; ``v`` itself is returned."""
@@ -365,18 +381,26 @@ def _outlines(v, a, K, J, I, zh, zv):
     if not len(gap):
         return v
     l0, l1 = int(gap[0]), int(gap[-1]) + 1                   # the levels on either side of the wide gaps
-    has = np.nonzero(cp.asnumpy(cp.asarray(a[l0:l1 + 1]).max(axis=(1, 2)) > OUTLINE_CUT))[0]
-    if not len(has):
-        return v
-    l0, l1 = max(l0, l0 + int(has[0]) - 1), min(l1, l0 + int(has[-1]) + 1)
+    mi = _metal()
+    if not mi:                                               # (on Metal the answer costs more than the levels without cloud)
+        has = np.nonzero(cp.asnumpy(cp.asarray(a[l0:l1 + 1]).max(axis=(1, 2)) > OUTLINE_CUT))[0]
+        if not len(has):
+            return v
+        l0, l1 = max(l0, l0 + int(has[0]) - 1), min(l1, l0 + int(has[-1]) + 1)
     nq, (ny, nx) = l1 - l0 + 1, J.shape
     if nq < 2:
         return v
-    L = cp.broadcast_to(cp.arange(nq, dtype=cp.float32)[:, None, None], (nq, ny, nx))
-    q = cnd.map_coordinates(cp.asarray(a[l0:l1 + 1], dtype=cp.float32),
-                            cp.stack([L, cp.broadcast_to(cp.asarray(J, cp.float32), L.shape),
-                                      cp.broadcast_to(cp.asarray(I, cp.float32), L.shape)]), order=1, mode="nearest")
-    mod = cp.RawModule(code=_OUTLINE_SRC)                    # (CuPy keeps the compiled module)
+    if mi:
+        q = mi.at(a[l0:l1 + 1], np.arange(nq), J, I)
+    else:
+        L = cp.broadcast_to(cp.arange(nq, dtype=cp.float32)[:, None, None], (nq, ny, nx))
+        q = cnd.map_coordinates(cp.asarray(a[l0:l1 + 1], dtype=cp.float32),
+                                cp.stack([L, cp.broadcast_to(cp.asarray(J, cp.float32), L.shape),
+                                          cp.broadcast_to(cp.asarray(I, cp.float32), L.shape)]), order=1, mode="nearest")
+    if backend.on_metal():                                   # (its CuPy stand-in would compile and keep one a call)
+        mod = _OUTLINE_MOD.get("m") or _OUTLINE_MOD.setdefault("m", cp.RawModule(code=_OUTLINE_SRC))
+    else:
+        mod = cp.RawModule(code=_OUTLINE_SRC)                # (CuPy keeps the compiled module)
     def run(name, nl, *args):
         n = nl * ny * nx
         mod.get_function(name)(((n + 255) // 256,), (256,), args)
@@ -400,12 +424,14 @@ def _outlines(v, a, K, J, I, zh, zv):
     return v
 
 
-def _sample(f, name: str, X, Y, zv, patch=None, shared: dict | None = None):
+def _sample(f, name: str, X, Y, zv, patch=None, shared: dict | None = None, part: bool = False):
     """``name`` of radar fields ``f`` at ground points X, Y (2-D, m) and heights zv (m): trilinear, NaN outside.
     The cloud's "cloud" / "precip" (and the wind) come from the patch's state, placed where the patch is now.
-    ``shared``: a dict for several names of the same fields at the same points: where the points lie is worked out once."""
+    ``shared``: a dict for several names of the same fields at the same points: where the points lie is worked out once.
+    ``part`` (Metal, _lay): only the part of X, Y the fields reach: (its rows and columns, the values there)."""
     if getattr(f, "replay", False):           # a chase replay's recorded grid (chaserec._Grid)
-        return f.sample(name, X, Y, zv)
+        v = f.sample(name, X, Y, zv)
+        return v if not part or v is None else (None, v)
     import cupy as cp
     from cupyx.scipy import ndimage as cnd
     if getattr(patch, "detached", None) is not None:
@@ -437,6 +463,14 @@ def _sample(f, name: str, X, Y, zv, patch=None, shared: dict | None = None):
     if at is None:
         return None
     region, gj, gi, gk, coords, ok = at
+    mi = _metal()
+    if mi:
+        v = mi.at(a, coords[0], gj, gi, ok, coords[1])
+        if name == "cloud":
+            v = _outlines(v, a, gk, gj, gi, zh, zv)
+        if part:
+            return region, v
+        return v if X.shape == gi.shape else mi.lay(None, v, (len(zv), *X.shape), region)
     v = cnd.map_coordinates(cp.asarray(a, dtype=cp.float32), coords, order=1, mode="nearest")
     if name == "cloud":
         v = _outlines(v, a, gk, gj, gi, zh, zv)
@@ -466,6 +500,14 @@ def _sample_points(f, X, Y, zv, zh, ox, oy, shape):
     X,Y,gi,gj,inside = (a0[region] for a0 in (X,Y,gi,gj,inside))
     nz, (ny, nx) = len(zv), X.shape
     hg = ground(f, X, Y)
+    mi = _metal()
+    if mi:                        # (metal_interp.at's K, the rest of its rounding and its points)
+        gj, gi, inside = (cp.asarray(g.astype(t)) for g, t in ((gj, np.float32), (gi, np.float32), (inside, np.uint8)))
+        if hg is None:
+            K, rest = np.interp(zv, zh, np.arange(len(zh), dtype=np.float64), left=0.0, right=np.nan), None
+        else:
+            K, rest = mi.levels(hg, zv, zh, f.ztop)
+        return region, gj, gi, K, (K, rest), inside[None]
     if hg is None:
         gk = np.interp(zv, zh, np.arange(len(zh), dtype=np.float64), left=0.0, right=np.nan)
         K = cp.broadcast_to(cp.asarray(gk.astype(np.float32))[:, None, None], (nz, ny, nx))
@@ -477,6 +519,12 @@ def _sample_points(f, X, Y, zv, zh, ox, oy, shape):
     J, I = (cp.broadcast_to(cp.asarray(g.astype(np.float32))[None], (nz, ny, nx)) for g in (gj, gi))
     return (region, gj, gi, gk, cp.stack([cp.nan_to_num(K, nan=0.0), J, I]),
             cp.asarray(inside)[None] & ~cp.isnan(K))
+
+
+def _lay(best, f, name, X, Y, zv, patch, shared, larger):
+    """On Metal: ``best`` (None: nothing yet) with ``name`` of ``f`` (_sample) laid on it, the larger of the two or all of it."""
+    got = _sample(f, name, X, Y, zv, patch, shared, part=True)
+    return best if got is None else _metal().lay(best, got[1], (len(zv), *X.shape), got[0], larger)
 
 
 def _wind(patch, name):
@@ -500,16 +548,23 @@ def _wind_codes(fields, patches, box, nx, ny, ztop, nz):
     ys = y0 + (np.arange(wy) + 0.5) * (y1 - y0) / wy
     X, Y = np.meshgrid(xs, ys)
     zv = (np.arange(wz) + 0.5) * ztop / wz
+    mi = _metal()
     best = [cp.full((wz, wy, wx), cp.nan, cp.float32) for _ in range(3)]
     for f in sorted(fields, key=lambda f: -f.dx):                  # coarse first: the finer ones overwrite
         ex = _extent(f, patches)
         if ex[0] > x1 or ex[2] < x0 or ex[1] > y1 or ex[3] < y0:
             continue
         p = _live_patch(patches, f.patch_id)
+        shared: dict = {}
         for c, ch in enumerate(("wu", "wv", "ww")):
+            if mi:
+                best[c] = _lay(best[c], f, ch, X, Y, zv, p, shared, False)
+                continue
             v = _sample(f, ch, X, Y, zv, p)
             if v is not None:
                 best[c] = cp.where(cp.isnan(v), best[c], v)
+    if mi:
+        return _bytes(mi.codes(best, WIND_SCALE, 128.0, none=128)), [wx, wy, wz]
     codes = [cp.where(cp.isnan(b), 128, cp.clip(cp.rint(b * WIND_SCALE + 128.0), 1, 255)).astype(cp.uint8) for b in best]
     return cp.asnumpy(cp.stack(codes, axis=-1)).tobytes(), [wx, wy, wz]
 
@@ -678,17 +733,27 @@ def _plan_insets(entries, box, res, crop=False, limit=INSET_SIDE, count=INSET_MA
     return out
 
 
-def _pack(name, head: dict, main: bytes, insets, winds: bytes = b"") -> bytes:
+def _bytes(a):
+    """The bytes of a GPU array; on Metal the array itself, for _pack to wait for them all at once."""
+    import cupy as cp
+    return a if _metal() else cp.asnumpy(a).tobytes()
+
+
+def _pack(name, head: dict, main, insets, winds=b"") -> bytes:
     """Header (with the insets' boxes, sizes and levels) then the box's points, its ground, the insets' points (and,
-    with the wind, the box's wind and each inset's)."""
+    with the wind, the box's wind and each inset's).  ``main``, ``winds``: bytes, or on Metal lists of _bytes."""
     head["insets"] = [m for m, _ in insets]
     hb = json.dumps(head).encode()
+    if isinstance(main, list):
+        import cupy as cp
+        parts = [*main, *(d for _, d in insets), *winds]
+        return b"".join([struct.pack("<I", len(hb)), hb, *(cp.asnumpy(d) for d in parts)])
     return struct.pack("<I", len(hb)) + hb + main + b"".join(d for _, d in insets) + winds
 
 
 def _stack(codes):
     import cupy as cp
-    return cp.asnumpy(cp.stack(codes, axis=-1) if len(codes) > 1 else codes[0]).tobytes()
+    return _bytes(cp.stack(codes, axis=-1) if len(codes) > 1 else codes[0])
 
 
 def _insets_live(fields, box, name, res, patches, winds=None, limit=INSET_SIDE, count=INSET_MAX):
@@ -703,6 +768,7 @@ def _insets_live(fields, box, name, res, patches, winds=None, limit=INSET_SIDE, 
         lx, ly = _live_origin(f, _live_patch(patches, f.patch_id))
         ent.append((f.patch_id, lx, ly, lx + f.nx * f.dx, ly + f.ny * f.dx, f.dx))
     channels = ("cloud", "precip") if name == "cloud" else (name,)
+    mi = _metal()
     out = []
     for key, ib, r, nx, ny in _plan_insets(ent, box, res, crop=winds is not None, limit=limit, count=count):
         if winds is not None:
@@ -715,14 +781,17 @@ def _insets_live(fields, box, name, res, patches, winds=None, limit=INSET_SIDE, 
         ys = ib[1] + (np.arange(ny) + 0.5) * (ib[3] - ib[1]) / ny
         X, Y = np.meshgrid(xs, ys)
         zv = (np.arange(nz) + 0.5) * ztop / nz
-        codes = []
+        codes, shared = [], {}
         for ch in channels:
+            if mi:
+                codes.append(_lay(None, f, ch, X, Y, zv, _live_patch(patches, f.patch_id), shared, False))
+                continue
             v = _sample(f, ch, X, Y, zv, _live_patch(patches, f.patch_id))
             codes.append(_code(ch, v) if v is not None else cp.zeros((nz, ny, nx), cp.uint8))
         meta = {"box": list(ib), "nx": nx, "ny": ny, "nz": nz, "ztop": ztop, "dx": f.dx}
         if winds is not None:
             meta["wind"] = winds[-1][0]
-        out.append((meta, _stack(codes)))
+        out.append((meta, _bytes(_codes(name, codes, (nz, ny, nx))) if mi else _stack(codes)))
     return out
 
 
@@ -757,6 +826,7 @@ def extract(fields: dict, box, name: str = "dbz", patches: dict | None = None, w
     best = [None] * len(channels)
     gnd = None
     coarsest = max((f.dx for f in fields.values()), default=1000.0)
+    mi = _metal()
     for f in fields.values():
         ex = _extent(f, patches)
         if ex[0] > x1 or ex[2] < x0 or ex[1] > y1 or ex[3] < y0:
@@ -765,9 +835,13 @@ def extract(fields: dict, box, name: str = "dbz", patches: dict | None = None, w
             continue                          # a fine nest seen from far: its parent's grid shows it
         g = ground(f, X, Y)
         if g is not None:
-            gnd = g if gnd is None else cp.fmax(gnd, g)
+            gnd = g if gnd is None else cp.fmax(gnd, g) if not mi else mi.lay(gnd[None], g[None], (1, ny, nx))[0]
         p = _live_patch(patches, f.patch_id)
+        shared: dict = {}
         for c, ch in enumerate(channels):
+            if mi:
+                best[c] = _lay(best[c], f, ch, X, Y, zv, p, shared, True)
+                continue
             v = _sample(f, ch, X, Y, zv, p)
             if v is None:
                 continue
@@ -784,7 +858,7 @@ def extract(fields: dict, box, name: str = "dbz", patches: dict | None = None, w
         return None
     scale, offset, units = FIELDS[name]
     codes = []
-    for b in best:
+    for b in best if not mi else ():
         if b is None:
             codes.append(cp.zeros((nz, ny, nx), cp.uint8))
             continue
@@ -794,11 +868,14 @@ def extract(fields: dict, box, name: str = "dbz", patches: dict | None = None, w
         else:
             code = cp.where(cp.isnan(b), 0, cp.clip(cp.rint(b * scale + offset), 1, 255))
         codes.append(code.astype(cp.uint8))
-    data = cp.stack(codes, axis=-1) if len(codes) > 1 else codes[0]
+    data = _codes(name, best, (nz, ny, nx)) if mi else cp.stack(codes, axis=-1) if len(codes) > 1 else codes[0]
     head = {"field": name, "units": units, "nx": nx, "ny": ny, "nz": nz, "box": [x0, y0, x1, y1],
-            "ztop": ZTOP, "scale": scale, "offset": offset, "channels": len(codes), "ground": gnd is not None}
-    main = cp.asnumpy(data).tobytes()
-    if gnd is not None:          # then the ground under each point, uint16 m above the model's zero
+            "ztop": ZTOP, "scale": scale, "offset": offset, "channels": len(best), "ground": gnd is not None}
+    if mi:
+        main = [data] + ([mi.ground(gnd)] if gnd is not None else [])
+    else:
+        main = cp.asnumpy(data).tobytes()
+    if gnd is not None and not mi:          # then the ground under each point, uint16 m above the model's zero
         main += cp.asnumpy(cp.clip(cp.rint(cp.nan_to_num(gnd, nan=0.0)), 0, 65535).astype(cp.uint16)).tobytes()
     if not insets:
         return _pack(name, head, main, [])
@@ -809,7 +886,7 @@ def extract(fields: dict, box, name: str = "dbz", patches: dict | None = None, w
     insets = _insets_live(fields, (x0, y0, x1, y1), name, res, patches, iw, inset_side, inset_count)
     head.update({"wind": {"dims": wd, "scale": WIND_SCALE, "offset": 128.0}, "t": t,
                  "drift": list(drift or (0.0, 0.0))})
-    return _pack(name, head, main, insets, wb + b"".join(b for _, b in iw))
+    return _pack(name, head, main, insets, [wb, *(b for _, b in iw)] if mi else wb + b"".join(b for _, b in iw))
 
 
 # ---------------------------------------------------------------- the history (the page's 3-D replay)
@@ -823,8 +900,19 @@ HISTORY_CHANNELS = ("dbz", "w", "zeta", "cloud", "precip")
 _PAST: dict = {}                 # path -> the loaded snapshot (a few, newest used last)
 
 
+def _codes(name, channels, shape):
+    """On Metal: the channels (or None: nothing there) of ``name``'s volume as bytes, a point's side by side."""
+    import cupy as cp
+    scale, offset, _ = FIELDS[name]
+    if all(b is None for b in channels):
+        return cp.zeros((*shape, len(channels)) if len(channels) > 1 else shape, cp.uint8)
+    return _metal().codes(channels, scale, offset, logs=name == "cloud")
+
+
 def _code(name, b):
     import cupy as cp
+    if _metal() and isinstance(b, cp.ndarray):
+        return _codes("cloud" if name == "precip" else name, [b], b.shape)
     if name in ("cloud", "precip"):
         scale = FIELDS["cloud"][0]
         return cp.where(cp.isnan(b) | (b < 1e-3), 0,

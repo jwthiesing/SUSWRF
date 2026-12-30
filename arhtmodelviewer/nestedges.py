@@ -14,7 +14,7 @@ import math
 
 import numpy as np
 
-from .backend import on_nvidia
+from .backend import on_metal, on_nvidia
 
 log = logging.getLogger(__name__)
 
@@ -63,8 +63,8 @@ def attach(st, before, after, start: float, end: float, width: int) -> None:
 
 
 def usable(dtypes) -> bool:
-    """Whether strips of these dtypes may stay on the GPU (tried on NVIDIA cards only)."""
-    return ON_DEVICE and dtypes == {np.dtype(np.float32)} and on_nvidia()
+    """Whether strips of these dtypes may stay on the GPU (tried on NVIDIA cards and Apple's GPUs only)."""
+    return ON_DEVICE and dtypes == {np.dtype(np.float32)} and (on_nvidia() or on_metal())
 
 
 def _attach_device(st, before, after, start, end, width) -> None:
@@ -117,7 +117,10 @@ def _fill(packed, before, after, places, seconds: float) -> None:
     if _FILL is None:
         _FILL = cp.ElementwiseKernel(
             "float32 b, float32 a, int32 at, int32 size, float64 seconds", "raw float32 out",
-            "out[at] = b; out[at + size] = (float)(((double)a - (double)b) / seconds);", "atmos_nest_edge_tables")
+            "out[at] = b; out[at + size] = (float)(((double)a - (double)b) / seconds);", "atmos_nest_edge_tables"
+        ) if not on_metal() else cp.ElementwiseKernel(      # (no binary64 there: the last digit can differ)
+            "float32 b, float32 a, int32 at, int32 size, float32 seconds", "raw float32 out",
+            "out[at] = b; out[at + size] = (a - b) / seconds;", "atmos_nest_edge_tables")
     _FILL(before, after, *places, seconds, packed)
 
 

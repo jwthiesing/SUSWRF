@@ -35,6 +35,7 @@ class NetworkPaths(unittest.TestCase):
                 with self.subTest(path=p, ask=ask.__name__):
                     self.assertEqual(self.touched(lambda: ask(Path(p))), (False, []))
 
+    @unittest.skipUnless(os.name == "nt", "network paths of this kind are Windows'")
     def test_a_library_folder_on_the_network_still_works(self):
         root = r"\\nas.invalid\soundings"
         with patch.object(Library, "roots", lambda self: [{"path": root, "recursive": True}]), \
@@ -59,6 +60,8 @@ class NetworkPaths(unittest.TestCase):
                      "/api/survey?run=//host.invalid/s/x", "/api/survey/download?run=%5C%5Chost.invalid%5Cs%5Cx",
                      "/api/sounding?path=//host.invalid/s/x.txt", "/api/palette?path=//host.invalid/s/x.pal",
                      "/poll/\\\\host.invalid\\s/dir.list"):
+            if os.name != "nt" and ("\\" in path or "%5C" in path):
+                continue                        # (a backslash is a letter like any other in a file's name there)
             with self.subTest(path=path):
                 self.assertEqual(self.touched(lambda: get(path)), (404, []))
         self.assertEqual(get("/static/js/app.js"), 200)

@@ -1,4 +1,5 @@
-"""Which processor runs the model: a GPU through CuPy (NVIDIA's CUDA, or AMD's ROCm on Linux / WSL2) or the CPU.
+"""Which processor runs the model: a GPU through CuPy (NVIDIA's CUDA, or AMD's ROCm on Linux / WSL2),
+an Apple GPU through Metal, or the CPU.
 
 Chosen once per process, before ArWen or CuPy is imported, from ``ARHTMODELVIEWER_BACKEND``
 (``python -m arhtmodelviewer serve --backend ...`` sets it):
@@ -6,6 +7,8 @@ Chosen once per process, before ArWen or CuPy is imported, from ``ARHTMODELVIEWE
 - ``cuda``: CuPy and NVIDIA's CUDA, exactly as before the CPU backend existed;
 - ``cpu``: the processor (:mod:`arhtmodelviewer.cpu`): ``import cupy`` finds the viewer's CPU
   stand-in, which runs ArWen's own CUDA kernels compiled for the CPU;
+- ``metal``: the GPU of a Mac with Apple silicon (:mod:`arhtmodelviewer.metal`): a CuPy stand-in too, which translates
+  the CUDA kernels to Metal.  Only when asked for: it is new (docs/METAL.md);
 - ``auto`` (default): ``cuda`` when CuPy is installed and Windows has an NVIDIA driver, ``cpu``
   otherwise.
 
@@ -22,7 +25,7 @@ import sys
 from pathlib import Path
 
 ENV = "ARHTMODELVIEWER_BACKEND"
-CHOICES = ("auto", "cuda", "cpu")
+CHOICES = ("auto", "cuda", "metal", "cpu")
 NAME: str | None = None          # the active backend once activate() ran
 
 
@@ -76,6 +79,19 @@ def activate(requested: str | None = None) -> str:
         if shim not in sys.path:
             sys.path.insert(0, shim)
         cpu.no_gpu_images()
+    elif name == "metal":
+        from . import cpu, metal
+        if not metal.available():
+            raise RuntimeError("the Metal backend needs a Mac with Apple silicon and Apple's Command Line Tools"
+                               + (f" ({metal.WHY})" if metal.WHY else ""))
+        cpu.no_gpu_images()                # ArWen's host library, as on the CPU
+        metal.activate()
+    if sys.platform == "darwin" and name in ("cpu", "metal"):
+        from . import cam3_mac, netcdf_mac, p3_mac, wrf_tables_mac
+        p3_mac.install()                   # P3's lookup tables, which ArWen reads with a library it has no Mac build of
+        wrf_tables_mac.install()           # and Jensen-ISHMAEL's
+        cam3_mac.install()                 # and CAM3 radiation's
+        netcdf_mac.install()               # and RTE-RRTMGP's
     NAME = name
     os.environ[ENV] = name                 # child processes (the server's engine) follow
     if name == "cuda" and _rocm():
@@ -130,11 +146,24 @@ def is_cpu() -> bool:
     return (NAME or activate()) == "cpu"
 
 
+def on_metal() -> bool:
+    return (NAME or activate()) == "metal"
+
+
+def plain_paths() -> bool:
+    """Whether to take the plain route where a faster one was written for CUDA: on the CPU, and on Metal until each
+    has been checked there."""
+    return is_cpu() or on_metal()
+
+
 def describe() -> str:
     """What runs the model, for the page and the logs."""
     if is_cpu():
         from .cpu import cpu_name, threads
         return f"CPU ({cpu_name()}, {threads()} threads)"
+    if on_metal():
+        from .metal import rt
+        return f"{rt.device()[0]} GPU (Metal)"
     try:
         import cupy as cp
         name = cp.cuda.runtime.getDeviceProperties(cp.cuda.Device().id)["name"]

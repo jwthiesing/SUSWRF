@@ -7,6 +7,7 @@ import unittest
 import zlib
 from types import SimpleNamespace as N
 
+import arhtmodelviewer  # noqa: F401 - chooses the backend
 import cupy as cp
 import numpy as np
 

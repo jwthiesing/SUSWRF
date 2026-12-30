@@ -112,7 +112,8 @@ const CloudTemporal = (() => {
   }
 
   // Automatic cloud scale.  gpuMs: whole-frame GPU ms (null when no timer); budgetMs: frame budget; loadLevel 0..4.
-  // Down after 0.5 s over 1.08 x budget, up after 2.5 s under 0.72 x budget, at most one change per 2 s; the load cap
+  // Down after 0.5 s over 1.08 x budget (two steps over 2.2 x), up after 2.5 s under 0.72 x budget (twice as long after each
+  // step up that did not last 8 s, 5 minutes at the most), at most one change per 2 s; the load cap
   // (Simulation Priority / higher levels -> lower scale) applies at the next allowed change.
   function autoScale(state, gpuMs, budgetMs, loadLevel, now) {
     const a = state.auto || state;
@@ -130,15 +131,17 @@ const CloudTemporal = (() => {
     else if (a.ema !== null) {
       if (a.ema > 1.08 * budget) {
         a.goodSince = null; if (a.badSince === null) a.badSince = now;
-        if (now - a.badSince >= 500) { want = a.idx - 1; why = 'gpu'; }
+        if (now - a.badSince >= 500) { want = a.idx - (a.ema > 2.2 * budget ? 2 : 1); why = 'gpu'; }
       } else if (a.ema < 0.72 * budget) {
         a.badSince = null; if (a.goodSince === null) a.goodSince = now;
-        if (now - a.goodSince >= 2500) { want = a.idx + 1; why = 'headroom'; }
+        if (now - a.goodSince >= (a.wait || 2500)) { want = a.idx + 1; why = 'headroom'; }
       } else a.goodSince = a.badSince = null;
     }
     want = clamp(want, 0, cap);
     let changed = false;
     if (want !== a.idx && now - a.lastChange >= 2000) {
+      if (why === 'headroom') a.up = now;
+      else if (why === 'gpu' && now - a.up < 8000) a.wait = Math.min(300000, 2 * (a.wait || 2500));
       a.idx = want; a.scale = AUTO_LADDER[want]; a.lastChange = now; a.settleUntil = now + 400;
       a.ema = null; a.goodSince = a.badSince = null; a.changes++; a.reason = why; changed = true;
     }

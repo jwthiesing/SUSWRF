@@ -1405,6 +1405,13 @@ def ef_estimate(wind: float | None, vrot: float | None, cc: float | None, resolv
     return min(est, 5)
 
 
+def _gpu_kernels() -> bool:
+    """Whether the array operations of the FAST_ switches run as single GPU kernels: with CUDA, and on Metal, where
+    tests/test_metal_radar.py compares the two; the CPU backend takes the array operations."""
+    import cupy as cp
+    return not getattr(cp, "__cpu_backend__", False) or getattr(cp, "__metal_backend__", False)
+
+
 FAST_VROT = True                 # lowlevel_vrot in two GPU kernels (False: the array operations they stand for)
 _VROT_K = None
 _VROT_DISCS: dict = {}           # the discs of the last few grid spacings, on the GPU
@@ -1492,7 +1499,7 @@ def lowlevel_vrot(uc, vc, z_h, dx: float, cyc: float = 1.0):
         d = ((i * i + j * j) * dx * dx <= rad * rad * (1.0 + 1e-6)).astype(np.float32)
         discs.append((rad, d / d.sum()))
     top = max(int(np.searchsorted(np.asarray(z_h), 1000.0)), 1)
-    if (FAST_VROT and not getattr(cp, "__cpu_backend__", False) and uc.dtype == vc.dtype == np.float32
+    if (FAST_VROT and _gpu_kernels() and uc.dtype == vc.dtype == np.float32
             and uc.shape == vc.shape and min(uc.shape) > 0 and min(uc.shape[1:]) > 1):
         return _fast_vrot(uc, vc, float(dx), float(cyc), discs, min(top, uc.shape[0]))
     discs = [(rad, cp.asarray(d)) for rad, d in discs]
@@ -2335,8 +2342,7 @@ def _finish_kernel():
 
 
 def _fast_sample() -> bool:
-    import cupy as cp
-    return FAST_SAMPLE and not getattr(cp, "__cpu_backend__", False)
+    return FAST_SAMPLE and _gpu_kernels()
 
 
 def _clear_air_outside(acc, radar: Radar, cut: Cut, proj, az0_deg: float, wind) -> None:
@@ -2474,6 +2480,15 @@ _CONTAM_K = None
 FAST_CONTAM = True               # add_contamination's layer in one GPU kernel (False: the array operations it stands for)
 
 
+def _contam_fixed() -> str:
+    """Two of _contam_kernel's numbers, the same in every sweep, as text for Metal's CuPy stand-in: it takes 32 parameters
+    and the kernel has 34.  CUDA gets them as parameters ("" here)."""
+    import cupy as cp
+    if not getattr(cp, "__metal_backend__", False):
+        return ""
+    return f"#define blend {float(CONTAM['blend'])!r}f\n#define filt {float(CLUTTER_FILTERED)!r}f\n"
+
+
 def _contam_kernel():
     """add_contamination's per-gate arithmetic in one GPU kernel.  As array operations it was a few hundred launches a
     sweep, and queuing them took far longer than the GPU's work: the same operations in the same order, each rounded
@@ -2481,11 +2496,12 @@ def _contam_kernel():
     global _CONTAM_K
     import cupy as cp
     if _CONTAM_K is None:
+        fixed = _contam_fixed()
         _CONTAM_K = cp.ElementwiseKernel(
             "float32 r, float32 lk, float32 env, float32 th, float32 rc, float32 sa, float32 ca, float32 bird, "
             "float32 cross, int64 gi, int64 gj, float32 air, float32 tdb, bool tin, int64 scan, int64 base, "
-            "float32 rad, float32 core, float32 cden, float32 cscale, float32 blend, float32 cmin, float32 cspan, "
-            "float32 ndb, float32 gcoff, bool low, float32 filt",
+            "float32 rad, float32 core, float32 cden, float32 cscale, " + ("" if fixed else "float32 blend, ") +
+            "float32 cmin, float32 cspan, float32 ndb, float32 gcoff, bool low" + ("" if fixed else ", float32 filt"),
             "float32 ref, bool has, float32 vel, float32 sw, float32 zdr, float32 rho, bool contam",
             """
             const float x = M(r, sa), y = M(r, ca);
@@ -2533,7 +2549,7 @@ def _contam_kernel():
                 has = true;
             }
             """,
-            "arht_contam", preamble="""
+            "arht_contam", preamble=fixed + """
             #define A(a, b) __fadd_rn((a), (b))
             #define S(a, b) __fsub_rn((a), (b))
             #define M(a, b) __fmul_rn((a), (b))
@@ -2651,13 +2667,14 @@ def add_contamination(radar: Radar, cut: Cut, data: dict, t: float, drift=(0.0, 
     cross = cp.sin(az - wdir) ** 2
     rc = cp.clip(r / core, 0.0, 1.0)
     moments = [ref, data["VEL"], data["SW"], data["ZDR"], data["RHO"], air]
-    if FAST_CONTAM and not getattr(cp, "__cpu_backend__", False) and all(a.dtype == cp.float32 for a in moments):
+    if FAST_CONTAM and _gpu_kernels() and all(a.dtype == cp.float32 for a in moments):
         contam = cp.zeros(has.shape, dtype=bool)
         tdb, tin = town if town is not None else (cp.float32(-99.0), False)
         cut_ = [a[:, :keep] for a in moments[:5]]
+        text = bool(_contam_fixed())
         _contam_kernel()(r, lk, env, th, rc, cp.sin(az), cp.cos(az), bird, cross, gi, gj, air, tdb, tin, scan, base,
-                         rad, core, c["core_den"], c["scale"], c["blend"], c["min"], c["max"] - c["min"],
-                         5.0 * night, (1.0 - cw) * 30.0, cw > 0, CLUTTER_FILTERED,
+                         rad, core, c["core_den"], c["scale"], *(() if text else (c["blend"],)), c["min"], c["max"] - c["min"],
+                         5.0 * night, (1.0 - cw) * 30.0, cw > 0, *(() if text else (CLUTTER_FILTERED,)),
                          cut_[0], has[:, :keep], *cut_[1:], contam[:, :keep])
         data["_has"] = has
         data["_contam"] = contam
@@ -3003,8 +3020,7 @@ def _noise_kernels():
 
 
 def _fast_moments(data: dict) -> bool:
-    import cupy as cp
-    return (FAST_NOISE and not getattr(cp, "__cpu_backend__", False)
+    return (FAST_NOISE and _gpu_kernels()
             and all(data[m].dtype == np.float32 for m in ("REF", "VEL", "SW", "ZDR", "RHO", "PHI")))
 
 
@@ -3027,7 +3043,7 @@ def _fast_noise(radar: Radar, cut: Cut, data: dict, seed: int) -> None:
     sens, near = floor
     k = min(max(radar.dwell_factor, 0.5), 9.0) ** 0.25 * (1.0 if cut.super_res else 1.0 / math.sqrt(2.0))
     # uniform numbers without the pass that turns 1 into 0 (the kernels do it)
-    uniform = getattr(rs, "_random_sample_raw", rs.random_sample)
+    uniform = getattr(rs, "_random_sample_raw", None) or (lambda n, dtype: rs.random_sample(n, dtype=dtype))
     draw = lambda kinds: [rs.standard_normal(shape, dtype=cp.float32) if c == "n" else uniform(shape, cp.float32)
                           for c in kinds]
     s, vn = NOISE_HIGH_SNR, cut.nyquist

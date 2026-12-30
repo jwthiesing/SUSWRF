@@ -4,7 +4,7 @@ from unittest.mock import patch
 from arhtmodelviewer import volume,server,backend
 from tests.chase_benchmark import grids
 
-@unittest.skipIf(backend.is_cpu(),'requires CUDA')
+@unittest.skipIf(backend.plain_paths(),'requires CUDA')
 class WeatherLock(unittest.TestCase):
     def test_live_state_detached_before_extraction(self):
         import cupy as cp,numpy as np

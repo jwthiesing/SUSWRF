@@ -28,6 +28,29 @@ from . import cuda  # noqa: E402,F401
 from . import _core  # noqa: E402,F401
 
 
+def empty(shape, dtype=float, order="C"):
+    return _arrays.placed(shape, dtype, order)
+
+
+def zeros(shape, dtype=float, order="C"):
+    return _arrays.placed(shape, dtype, order, zero=True)
+
+
+def _like(a, dtype, order, shape, zero=False):
+    """``numpy.empty_like`` / ``zeros_like``, a C-ordered array's in its own place (_arrays.placed)."""
+    if order in ("K", "A", "C", None) and (order == "C" or getattr(a, "flags", None) is None or a.flags.c_contiguous):
+        return _arrays.placed(_np.shape(a) if shape is None else shape, _np.asarray(a).dtype if dtype is None else dtype, zero=zero)
+    return (_np.zeros_like if zero else _np.empty_like)(a, dtype=dtype, order=order or "K", shape=shape).view(ndarray)
+
+
+def empty_like(prototype, dtype=None, order="K", subok=None, shape=None):
+    return _like(prototype, dtype, order, shape)
+
+
+def zeros_like(a, dtype=None, order="K", subok=None, shape=None):
+    return _like(a, dtype, order, shape, zero=True)
+
+
 def asarray(a, dtype=None, order=None, *, blocking=False):
     """Device copy of host data; an array that already is one comes back as it is."""
     if isinstance(a, ndarray):

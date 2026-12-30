@@ -55,6 +55,9 @@ function unpack(buf) {
   return { header: JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl))), data: new Uint8Array(buf, 4 + hl) };
 }
 
+// the performance recorder (perfrec.js): off unless asked for
+const Rec = window.PerfRec || { on: false };
+
 const Chase = (() => {
   // the storm is fetched about once a second (VOL_MIN) and blended into the picture over the time between fetches;
   // a fetch that takes long (a slow model step, the CPU backend, a slow link) spaces the next ones out (VOL_LOAD x
@@ -85,7 +88,7 @@ const Chase = (() => {
   const CAMS = ['chase', 'hood', 'driver'];
   // 3.4.8 temporal clouds (Display -> Quality: Temporal clouds). THE default for every player who has not picked one
   // ('off' = native clouds). The accepted values of the four temporal keys, for the load-time check.
-  const TEMPORAL_DEFAULT = 'off';
+  const TEMPORAL_DEFAULT = 'auto';
   const TEMPORAL_MODES = ['off', 'performance', 'balanced', 'quality', 'ultra', 'auto'];
   const CLOUD_SCALES = ['mode', '0.5', '0.6', '0.67', '0.75', '0.85', '1'];
   const TEMPORAL_DEBUG = ['off', 'depth', 'motion', 'valid', 'rejected', 'confidence', 'current', 'resolved'];
@@ -141,6 +144,18 @@ const Chase = (() => {
     if (!Render.mainReady() || Render.temporalStats()?.fallback) return;           // (still compiling, or this GPU cannot)
     st.tcHelp = true; camCut('settings: temporal'); showVis();
     say('The graphics card cannot keep up: temporal clouds switched on (Settings, Display). The view may pause once', 6000);
+  }
+  // Resolution on a Mac: 720p, 1080p or 1440p.  Automatic (the default): the window's own size, at most 1080 lines -- a Retina
+  // screen has several times the pixels a cloud needs -- and at most 720 once this Mac has been at the lowest dynamic
+  // resolution for RES_SLOW ms, or too slow at it for RES_OVER: it cannot hold 1080.  Kept until the page is left: going back would bring the load back
+  const ON_MAC = /^Mac/.test(navigator.platform || ''), MAC_RES = ['auto', '1440', '1080', '720'], RES_SLOW = 8000, RES_OVER = 4000;
+  function macLines() {
+    if (!ON_MAC) return 0;
+    if (!st.res720 && st.vis.res === 'auto' && Render.lowFor && (Render.lowFor() >= RES_SLOW || Render.overFor() >= RES_OVER) && Render.mainReady()) {
+      st.res720 = true; Render.budgetAnew(.75); camCut('settings: res'); showVis();
+      say('This Mac cannot keep up at 1080p: now drawing at 720p (Settings, Display, Resolution)', 6000);
+    }
+    return st.res720 ? 720 : 1080;
   }
   // the temporal clouds' fields of the Render.frame view (missing in tests/chase_gpu.html: render.js then draws native clouds)
   function temporalView(budget) {
@@ -1579,6 +1594,7 @@ const Chase = (() => {
       if (st.drawAt && now < st.drawAt + I - 2) { requestAnimationFrame(tick); return; }
       st.drawAt = (!st.drawAt || now - st.drawAt > 2 * I) ? now : st.drawAt + I;
     } else st.drawAt = now;
+    if (Rec.on) Rec.frame(now, st.camCut);
     if (st.last && now - st.last > 500) camCut('frame gap');     // (3.4.8: a stall, a hidden tab: no history across it)
     const dt = Math.min(0.1, (now - st.last) / 1000);
     st.last = now;
@@ -1716,14 +1732,55 @@ const Chase = (() => {
     // Settings, Experimental graphics (the 3.3.2-test build): 'next' turns on the new effects (gfx below, and the map's)
     const gfx = st.vis.gfx !== 'off';
     const world = detailed() && WorldLink.ready() ? WorldLink.drawer({ ...view, wet: st.wet, gfx }, sun) : null;
-    const fr = Render.frame({ ...view, res: q.res, dynRes: q.dynRes !== 'off', loadLevel: budget?.level || 0, frameBudget: 1000 / (cap || 60), vortices: sources, gfx, sun, world, treeWind: tw, scale: q.scale, trees: q.trees !== 'off', density: 2 * q.density, rain: q.rain, detail: q.detail, relief: q.relief, haze: q.haze * (1 - 0.78 * wx.dust) * (1 - 0.3 * wx.humid), dustHaze: wx.dust, base: q.base, wet: st.wet, contrast: q.contrast, stormTint: Number.isFinite(+q.stormTint) ? +q.stormTint : 1, bounce: q.bounce, far: q.far !== 'off', nestStep: Number.isFinite(+q.nestStep) ? +q.nestStep : 2, tdust: Number.isFinite(+q.tdust) ? +q.tdust : 1, quality: q.tricubic, blend: q.blend, seed: (now / 16.7) % 64, precip: q.precip === 'off' ? null : precipView(view),
+    const fr = Render.frame({ ...view, res: q.res, autoLines: macLines(), leastScale: ON_MAC && (q.res === '720' || q.res === 'auto' && st.res720) ? .5 : .625, dynRes: q.dynRes !== 'off', loadLevel: budget?.level || 0, frameBudget: 1000 / (cap || 60), vortices: sources, gfx, sun, world, treeWind: tw, scale: q.scale, trees: q.trees !== 'off', density: 2 * q.density, rain: q.rain, detail: q.detail, relief: q.relief, haze: q.haze * (1 - 0.78 * wx.dust) * (1 - 0.3 * wx.humid), dustHaze: wx.dust, base: q.base, wet: st.wet, contrast: q.contrast, stormTint: Number.isFinite(+q.stormTint) ? +q.stormTint : 1, bounce: q.bounce, far: q.far !== 'off', nestStep: Number.isFinite(+q.nestStep) ? +q.nestStep : 2, tdust: Number.isFinite(+q.tdust) ? +q.tdust : 1, quality: q.tricubic, blend: q.blend, seed: (now / 16.7) % 64, precip: q.precip === 'off' ? null : precipView(view),
                               night, flash: flashAt(now, view.eye), heads: headlights(night), bolts: lightningOn() ? Lightning.bolts(now, view.eye, wx.rainI, ltgInt()) : [],
                               wild: Wild.view(view.eye, wx.u, wx.v, night), wildGz: surfAt(view.eye[0], view.eye[1]).h, wildGround,
                               dust: st.vis.gdust === 'off' ? null : dustView(view, night),   // (Settings, Ground dust)
                               debrisDt, still: !!(rp && rp.paused), ...temporalView(budget) }, cars);
     if (fr && fr.temporal && fr.temporal.active) st.tcWarm = true;
     hud(fr, view);
+    if (Rec.on) Rec.done();
     requestAnimationFrame(tick);
+  }
+
+  // ---------------------------------------------------------------- the performance recorder (perfrec.js)
+  // what it writes once a second: numbers, and words from the settings' own lists
+  function perfSample() {
+    const g = policy(), d = Render.drawn?.() || {}, t = Render.temporalStats?.() || {}, a = activeActor() || st.car, v = st.vis, cv = $('view'), sky = st.skyTiming || {};
+    const own = +v.fpsCap || 0, m = Render.motion?.() || {};
+    return {
+      set: { gpu: st.gpu || '', temporal: v.temporal, temporalAuto: v.temporalAuto, cloudScale: v.cloudScale, far: v.far, nestStep: v.nestStep, tricubic: v.tricubic, blend: v.blend,
+             trees: v.trees, map: v.map, base: v.base, gfx: v.gfx, res: v.res, scale: v.scale, dynRes: v.dynRes, fpsCap: v.fpsCap, hostLite: v.hostLite, hostFps: v.hostFps,
+             precip: v.precip, gdust: v.gdust, haze: v.haze },
+      w: cv.width, h: cv.height, dw: d.w, dh: d.h, dpr: window.devicePixelRatio, sc: d.scale,
+      tc: temporalMode(), tcOn: t.active ? 1 : 0, tw: t.lw, th: t.lh, cloudMs: t.cloudMs, resolveMs: t.resolveMs, resets: t.resets,
+      level: g ? g.level : null, tier: weatherTier(), cap: g ? Math.min(own || Infinity, hostCap(g)) : own,
+      gpu: Render.gpuMs?.(), gpuRaw: d.timerMs,       // (a Mac's timer reads too high)
+      nests: d.nests, drops: d.drops, debris: Damage.state.n, torKm: d.tornadoKm,
+      x: a && a.p ? Math.round(a.p[0]) : null, y: a && a.p ? Math.round(a.p[1]) : null, v: a && a.v ? Math.hypot(a.v[0], a.v[1]) : null,
+      cam: st.spec ? `watch ${st.spec.mode}` : st.foot ? 'foot' : st.cam.mode, menu: $('help').classList.contains('hidden') ? 0 : 1,
+      shown: m.shown, mx: st.run ? st.run.speed : null, volGap: st.volGap, volWait: sky.wait, volLock: sky.lock, volSample: sky.sample,
+      rtt: Net.st.rtt, others: Net.st.others.size, host: Net.st.hosting ? 1 : 0,
+    };
+  }
+  // the menu's switch, this PC only.  Kept for this tab (a reload goes on), never for the next visit
+  function perfInit() {
+    const sel = $('perfRec');
+    if (!Rec.init || !sel || !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) return;
+    $('perfRecRow').classList.remove('hidden');
+    const keep = on => { try { if (on) sessionStorage.setItem('chase.record', '1'); else sessionStorage.removeItem('chase.record'); } catch (e) { /* private */ } };
+    Rec.init({
+      sample: perfSample, render: Render, world: WorldLink, gl: () => Render.gl(), view: $('view'), say,
+      changed: on => { sel.value = on ? 'on' : 'off'; if (!on) keep(false); },
+      start: () => ({ gpu: st.gpu || '', browser: (navigator.userAgent.match(/(Edg|OPR|Firefox|Chrome|Version)\/\d+/) || [''])[0], screen: [screen.width, screen.height],
+                      dpr: window.devicePixelRatio, cores: navigator.hardwareConcurrency, local: Net.local ? 1 : 0, shaders: Render.startLog?.() }),
+    });
+    const go = () => Rec.start().then(() => { keep(true); say(`Recording performance to ${Rec.info().dir}`, 4000); })
+      .catch(() => { sel.value = 'off'; say('The performance recording could not start: restart SUS-WRF once', 5000); });
+    sel.onchange = () => { if (sel.value === 'on') go(); else Rec.stop().then(() => say(`Recording kept in ${Rec.info().dir}`, 5000)); sel.blur(); };
+    let want = new URLSearchParams(location.search).get('record') === '1';
+    try { want = want || sessionStorage.getItem('chase.record') === '1'; } catch (e) { /* private */ }
+    if (want) go();
   }
 
   // ---------------------------------------------------------------- spectating (no car)
@@ -3036,7 +3093,7 @@ const Chase = (() => {
     const spec = !!st.spec, tgt = spec && st.spec.mode === 'follow' ? st.spec.target : null;
     const rows = players.map(o => `<li><i class="dot" style="color:rgb(${o.color.map(v => Math.min(255, v + 80)).join(',')})"></i> ${esc(o.name)}${Number.isFinite(o.sc) ? ` <span class="hint">${o.sc.toLocaleString()} pts</span>` : ''}${st.riding === o.id ? ' <span class="hint">(riding)</span>' : ''}${spec ? `${tgt === o.id ? ' <span class="hint">(watching)</span>' : ''} <button data-watch="${o.id}">${tgt === o.id ? 'Watching' : 'Watch'}</button>` : ` <button data-ride="${o.id}">${st.riding === o.id ? 'Leave car' : 'Ride along'}</button> <button data-go="${o.id}">Drive to</button>`}</li>`).join('');
     const where = ns.urls.length ? ns.urls.map(u => `<b>${esc(u)}</b>`).join(' or ')
-      : '<b>http://&lt;this PC address&gt;:8830/chase</b> (the viewer needs --lan, which Atmos-WRF.cmd gives it)';
+      : '<b>http://&lt;this PC address&gt;:8830/chase</b> (the viewer needs --lan, which Atmos-WRF.cmd gives it; on a Mac: bash Atmos-WRF-Mac.command --lan)';
     let html = Net.local
       ? `<label class="chk"><input id="hostOn" type="checkbox" ${ns.hosting ? 'checked' : ''}> Let friends join (LAN or Tailscale)</label>` +
         (ns.hosting ? `<div class="code">${ns.code}</div><p>On your network (or a VPN such as Tailscale) friends open ${where} and type this code.</p>` +
@@ -3167,7 +3224,7 @@ const Chase = (() => {
     const cars = st.spec ? [] : [{ kind: c.kind, color: st.color, p: c.p, M: c.matrix, wheels: c.wheelPoses(), hidden: false, probe: myProbe(c, performance.now()) }];
     if (st.extraCars) cars.push(...st.extraCars());
     // (3.4.11) the native still's program not made yet (the first seconds after a first start): the picture on the screen
-    if (!Render.mainReady || Render.mainReady()) Render.frame({ ...view, res: q.res, dynRes: false, gfx: st.vis.gfx !== 'off', sun: sunDir(), scale: 1, trees: q.trees !== 'off', density: 2 * q.density, rain: q.rain, detail: q.detail, relief: q.relief,
+    if (!Render.mainReady || Render.mainReady()) Render.frame({ ...view, res: q.res, autoLines: ON_MAC ? 1080 : 0, dynRes: false, gfx: st.vis.gfx !== 'off', sun: sunDir(), scale: 1, trees: q.trees !== 'off', density: 2 * q.density, rain: q.rain, detail: q.detail, relief: q.relief,
                    haze: q.haze, base: q.base, wet: st.wet, contrast: q.contrast, stormTint: Number.isFinite(+q.stormTint) ? +q.stormTint : 1, bounce: q.bounce, quality: 1, blend: 0, seed: 0,
                    wild: Wild.view(view.eye, wx.u, wx.v, st.night), wildGz: surfAt(view.eye[0], view.eye[1]).h, wildGround,
                    night: st.night,   // (the night as on the screen: a photo at night was drawn by day)
@@ -3350,6 +3407,7 @@ const Chase = (() => {
     // screen when they are on; an older render.js ignores the second argument)
     st.vis = { ...VIS0 };
     try { Object.assign(st.vis, JSON.parse(localStorage.getItem('chase.vis') || '{}')); } catch (e) { /* private */ }
+    if (ON_MAC && !MAC_RES.includes(String(st.vis.res))) st.vis.res = VIS0.res;
     // 3.4.8: the temporal clouds' saved values checked (an unknown one: the default); the debug view never outlives a reload
     if (!TEMPORAL_MODES.includes(String(st.vis.temporal))) st.vis.temporal = VIS0.temporal;
     if (!CLOUD_SCALES.includes(String(st.vis.cloudScale))) st.vis.cloudScale = VIS0.cloudScale;
@@ -3411,6 +3469,7 @@ const Chase = (() => {
       }
     }).catch(() => {});
     $('go').onclick = start;
+    perfInit();
     window.addEventListener('keydown', e => {
       // driving keys always reach the car, unless a text box is being typed in: a menu control that still has
       // the keyboard (a dropdown, a slider, a button) lets go of it instead of eating W A S D and the arrows
@@ -3598,6 +3657,7 @@ const Chase = (() => {
       `<optgroup label="Radar (nearest or picked site)">${MiniMap.RADAR.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</optgroup>`;
     const els = [...document.querySelectorAll('#tabSettings [data-k]')];
     const rowOf = el => el.closest('.set');
+    if (ON_MAC) document.querySelector('[data-k=res]').innerHTML = '<option value="auto"></option>' + MAC_RES.slice(1).map(v => `<option value="${v}">${v}p</option>`).join('');
     const show = showVis = () => {
       const site = document.querySelector('[data-k=mmSite]'), list = MiniMap.radars();
       const want = ['nearest', ...list].join(',');
@@ -3613,6 +3673,7 @@ const Chase = (() => {
         if (k === 'sunAz' || k === 'sunH') { el.disabled = st.vis.sunMode !== 'manual'; const r = rowOf(el); if (r) r.classList.toggle('dim', el.disabled); }
         if (k === 'cloudScale' || k === 'temporalDebug') { el.disabled = temporalMode() === 'off'; const r = rowOf(el); if (r) r.classList.toggle('dim', el.disabled); }
         if (k === 'temporalAuto') { el.disabled = st.vis.temporal !== 'off'; const r = rowOf(el); if (r) r.classList.toggle('dim', el.disabled); }
+        if (k === 'res' && ON_MAC) el.options[0].textContent = st.res720 ? 'Automatic (720p now: slow GPU)' : 'Automatic (1080p, 720p if slow)';
         if (k === 'temporal') el.options[0].textContent = st.vis.temporal === 'off' && temporalMode() !== 'off' ? 'Off (Balanced now: slow GPU)' : 'Off (native clouds)';
       }
     };
@@ -3620,6 +3681,7 @@ const Chase = (() => {
     for (const el of els) el.oninput = el.onchange = () => {
       const k = el.dataset.k, num = typeof VIS0[k] === 'number', was = st.vis[k];
       st.vis[k] = el.type === 'checkbox' ? el.checked : num ? Number(el.value) : el.value;
+      if (k === 'res' && ON_MAC) { st.res720 = false; Render.budgetAnew(); }     // (picked again: 1080p is tried again)
       // 3.4.8: a change to how the picture is made: the temporal clouds' history is not carried across it
       if (['temporal', 'temporalAuto', 'cloudScale', 'temporalDebug', 'gfx', 'res', 'scale', 'dynRes', 'tricubic', 'blend', 'far', 'nestStep'].includes(k)) camCut(`settings: ${k}`);
       // (3.4.8: first switched on this session: render.js compiles the temporal shaders in the background, then pauses once)

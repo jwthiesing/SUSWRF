@@ -3,7 +3,7 @@
 Nothing in ArWen changes.  ``shim/`` holds a stand-in for the parts of CuPy that ArWen and the
 viewer use (``cupy``, ``cupyx``, ``cupy_backends``): arrays are NumPy arrays with CuPy's few
 extra attributes (:mod:`.arrays`), and CUDA source handed to ``cp.RawModule`` & co. -- ArWen's
-own kernels, unchanged -- is compiled as C++ for the CPU by clang (the ``ziglang`` wheel) and run
+own kernels, unchanged -- is compiled as C++ for the CPU by clang (the ``ziglang`` wheel, or Apple's on a Mac) and run
 on a thread pool (:mod:`.kernels`, ``runtime/``).  :func:`arhtmodelviewer.backend.activate` puts
 ``shim/`` in front of the import path, so ``import cupy`` finds it; with the CUDA backend it is
 never loaded.
@@ -11,8 +11,11 @@ never loaded.
 from __future__ import annotations
 
 import ctypes
+import functools
 import os
 import platform
+import subprocess
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,11 +42,44 @@ def no_gpu_images() -> None:
         return
     if hasattr(device_cache, "_install_prebuilt_images"):
         device_cache._install_prebuilt_images = lambda: None
+    from . import hostlib
+    hostlib.install()                        # (a Mac: the one native library ArWen has no build of)
 
 
 def compiler_available() -> bool:
     import importlib.util
-    return importlib.util.find_spec("ziglang") is not None
+    return importlib.util.find_spec("ziglang") is not None or apple_clang()
+
+
+@functools.lru_cache(maxsize=1)
+def apple_clang() -> bool:
+    """A Mac with Apple's command line tools (without them /usr/bin/clang++ only asks to install them)."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        return subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _sysctl(name: str, size: int = 256) -> bytes:
+    buf, n = ctypes.create_string_buffer(size), ctypes.c_size_t(size)
+    if ctypes.CDLL(None).sysctlbyname(name.encode(), buf, ctypes.byref(n), None, ctypes.c_size_t(0)):
+        return b""
+    return buf.raw[:n.value]
+
+
+def _mac_ram() -> tuple[int, int]:
+    """(available, total): free, inactive and purgeable pages count as available, as Activity Monitor has it."""
+    total = int.from_bytes(_sysctl("hw.memsize"), "little")
+    lib = ctypes.CDLL(None)
+    lib.mach_host_self.restype = ctypes.c_uint
+    lib.host_statistics64.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+    vm, count = (ctypes.c_uint32 * 64)(), ctypes.c_uint(38)          # vm_statistics64, HOST_VM_INFO64 = 4
+    if not total or lib.host_statistics64(lib.mach_host_self(), 4, vm, ctypes.byref(count)):
+        return total // 2, total
+    page = os.sysconf("SC_PAGE_SIZE")
+    return min(total, (vm[0] + vm[2] + vm[22]) * page), total        # free, inactive, purgeable
 
 
 def ram() -> tuple[int, int]:
@@ -59,6 +95,8 @@ def ram() -> tuple[int, int]:
         st.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
             return int(st.ullAvailPhys), int(st.ullTotalPhys)
+    if sys.platform == "darwin":
+        return _mac_ram()
     try:
         info = {}
         with open("/proc/meminfo") as f:
@@ -78,4 +116,8 @@ def cpu_name() -> str:
                 return str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip()
         except OSError:
             pass
+    if sys.platform == "darwin":
+        name = _sysctl("machdep.cpu.brand_string").rstrip(b"\0").decode(errors="replace").strip()
+        if name:
+            return name
     return platform.processor() or "CPU"

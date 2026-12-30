@@ -3,10 +3,12 @@
 import unittest
 from types import SimpleNamespace as N
 
+import arhtmodelviewer  # noqa: F401 - chooses the backend
 import cupy as cp
 import numpy as np
 from scipy import ndimage as nd
 
+from arhtmodelviewer import backend
 from arhtmodelviewer import volume as V
 from arhtmodelviewer.environment import stretched_levels
 
@@ -64,6 +66,7 @@ class Outline(unittest.TestCase):
         self.assertEqual(len(la), len(lb))
         return a, b
 
+    @unittest.skipIf(backend.is_cpu(), "the CPU backend's cloud has no outline step")
     def test_leaning_cone_has_no_steps(self):
         def true(z): return disc((z - 1200.0) * 1.2, 350.0 + 0.45 * z)
         a, b = self.check(column(true))
@@ -92,6 +95,7 @@ class Outline(unittest.TestCase):
         A = column(lambda z: np.full_like(GX, 1.0 if z > 900 else 0.0))
         self.assertTrue(np.array_equal(pack(A, True), pack(A)))
 
+    @unittest.skipIf(backend.is_cpu(), "the CPU backend's cloud has no outline step")
     def test_terrain(self):
         g = cp.asarray(300.0 + 250.0 * np.sin(GX / 1500.0), cp.float32)
         a, b = self.check(column(lambda z: disc((z - 1200.0) * 1.2, 350.0 + 0.45 * z)), g)

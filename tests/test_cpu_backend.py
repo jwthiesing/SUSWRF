@@ -28,7 +28,7 @@ print("fine")
 """
 
 
-@unittest.skipUnless(importlib.util.find_spec("ziglang"), "the CPU backend's compiler (ziglang) is not installed")
+@unittest.skipUnless(importlib.util.find_spec("ziglang") or sys.platform == "darwin", "the CPU backend's compiler is not installed")
 class CpuBackend(unittest.TestCase):
     def test_what_arwen_asks_of_the_stand_in(self):
         r = subprocess.run([sys.executable, "-c", CODE], cwd=ROOT, capture_output=True, text=True, timeout=300,

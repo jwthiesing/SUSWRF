@@ -229,7 +229,7 @@ function applySetupToForm() {
   $('physSuite').value = s.physics.suite || '';
   const mpWant = String(s.physics.mp_physics || 28);
   if (![...$('physMp').options].some(o => o.value === mpWant))    // a setup with a scheme no longer listed
-    $('physMp').add(new Option(`Scheme ${mpWant} (no longer listed)`, mpWant));
+    $('physMp').add(new Option(mpOld[mpWant] || `Scheme ${mpWant} (no longer listed)`, mpWant));
   $('physMp').value = mpWant;
   $('soilMoist').value = s.physics.soil_moisture ?? 0.25;
   $('vegFrac').value = s.physics.vegetation ?? 50;
@@ -711,9 +711,12 @@ async function onAutoChange() {
 }
 
 // ------------------------------------------------------------------ physics menu
+const mpOld = {};      // the names of schemes the menu no longer offers, for a saved setup that has one
 function fillPhysics(d) {
+  for (const m of d.microphysics_old || []) mpOld[m.id] = m.label;
   const mp = $('physMp');
   for (const m of d.microphysics || []) mp.add(new Option(m.label, m.id));
+  mp.addEventListener('mouseenter', () => { mp.title = mp.selectedOptions[0]?.text || ''; });     // (WRF's longer names do not fit the closed menu)
   const sel = $('physSuite');
   sel.add(new Option('Built-in core', ''));
   const groups = {};
