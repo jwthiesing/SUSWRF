@@ -178,15 +178,19 @@ const TestDrive = (() => {
     return json({ t: now(), cells, total: cells.reduce((s, c) => s + c[2], 0), half: true });
   }
 
-  // the run's state: a real run, when one is loaded, always wins; else the test drive's
+  // the run's state: a real run, when one is loaded, always wins; the test drive's once the server says there is none.
+  // A failed answer says neither: the test drive goes on if it was on, else the page gets the failure (one failed poll
+  // put a chase in progress under the test storm, and its score back to 0)
   async function stateAnswer(input, init) {
-    try {
-      const r = await realFetch(input, init);
-      if (r.ok) {
-        const d = await r.clone().json();
-        if (d && d.run_id && d.status !== 'none') { if (st.on) console.info('chase: a run is loaded, the test drive is over'); st.on = false; return r; }
-      }
-    } catch (e) { /* the server is not answering: the test drive anyway */ }
+    let r = null, d = null, err = null;
+    try { r = await realFetch(input, init); if (r.ok) d = await r.clone().json(); } catch (e) { err = e; }
+    if (!d) {
+      if (st.on) return json(await state());
+      if (err) throw err;
+      return r;
+    }
+    st.decided = true;
+    if (d.run_id && d.status !== 'none') { if (st.on) console.info('chase: a run is loaded, the test drive is over'); st.on = false; return r; }
     if (!st.on) { st.on = true; console.info('chase: no run loaded, test drive under the built-in storm'); }
     return json(await state());
   }
@@ -199,7 +203,7 @@ const TestDrive = (() => {
     const path = url.pathname, q = url.searchParams;
     // (the first targets poll goes out just before the first state poll: nothing yet, rather than the server's "no run")
     if (path === '/api/pmw/targets' && !st.decided) return json({ tornadoes: [], patches: [] });
-    if (path === '/api/state') { const r = await stateAnswer(input, init); st.decided = true; return r; }
+    if (path === '/api/state') return stateAnswer(input, init);
     if (!st.on) return realFetch(input, init);
     switch (path) {
       case '/api/pmw/targets': return json(targets());

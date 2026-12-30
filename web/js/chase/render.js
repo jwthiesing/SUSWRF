@@ -980,7 +980,12 @@ const Render = (() => {
   // given to the last sample.  marchJ: x the light left from which steps may grow, y the spacing's spread, z the nests' steps
   // deep inside, times; w the stride in clear air beside cloud, steps
   uniform vec4 marchK, marchJ;
+  // the look ahead: the light left a step may take there (0: off), its shortest step x gFineKm; z: in clear air beside cloud, the
+  // longest step x gFineKm (600 m ones met a wisp in one pixel and missed it in the next: dots, however short the steps in cloud)
+  uniform vec3 marchA;
   float gRef = 1.0;                                            // (cloudOff 'ref': a quarter)
+  // (the shortest step d km off; one as long as the box's own, 340 m, crossed a dense cloud's whole lit skin from a random start: grain)
+  float gFineKm = 1.0;
   float stepKmAt(float d, float base) { return quality > 0 && nearStep.x > 0.0 ? min(base, nearStep.x + nearStep.y * d) : base; }
   uniform float nestStep;                                      // x the cell (0: off): the Settings' quality
   float stepForCell(vec3 p, float dt, float k, float cell) {
@@ -1238,6 +1243,115 @@ const Render = (() => {
     return c + CITY * 0.0018 * glowAt(rd);
   }
 `;
+  // The air's light, as physSky has it, for what the sun and the sky light: the sun's light at a height (reddened and dimmed
+  // by the air on its way, none in the earth's shadow) and the sky's on the whole.  Before, the cloud took nearly full
+  // sunlight from a sun on the horizon, and from one 3 degrees under it: white cloud from below in a dark sky.
+  const Air = (() => {
+    const RE = 6360, RA = 6420, RAY = [5.802e-3, 13.558e-3, 33.1e-3], OZ = [0.650e-3, 1.881e-3, 0.085e-3], MIE = [0.0110, 0.0133, 0.0165];
+    const clamp = x => Math.max(0, Math.min(1, x)), ss = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+    const len = (r, mu) => -r * mu + Math.sqrt(Math.max(r * r * (mu * mu - 1) + RA * RA, 0));
+    const dens = h => [Math.exp(-h / 8), Math.exp(-h / 1.2), Math.max(1 - Math.abs(h - 25) / 15, 0)];
+    const dip = r => -Math.sqrt(Math.max(1 - RE * RE / (r * r), 0));
+    const through = d => RAY.map((k, i) => Math.exp(-(k * d[0] + MIE[i] * d[1] + OZ[i] * d[2])));
+    // the density along the way out from r (Chapman's function, Schueler's fit; the ozone as a thin shell;
+    // the haze twice over: the Plains' own, on the way of a low sun)
+    const col = (r, mu, H) => {
+      const c = Math.sqrt(1.5708 * r / H), a = Math.exp((RE - r) / H) * c / ((c - 1) * Math.abs(mu) + 1);
+      if (mu >= 0) return H * a;
+      const rt = r * Math.sqrt(1 - mu * mu);
+      return H * (2 * Math.sqrt(1.5708 * rt / H) * Math.exp((RE - rt) / H) - a);
+    };
+    const path = (r, mu) => {
+      const q = Math.min(r / (RE + 25), 1);
+      let o = 1 - ss(10, 40, r - RE);
+      if (mu < 0) { const f = ss(-0.02, 0, mu); o = (2 - o) * (1 - f) + o * f; }
+      return [col(r, mu, 8), 2 * col(r, mu, 1.2), 15 * o / Math.sqrt(Math.max(1 - q * q * (1 - mu * mu), 0.004))];
+    };
+    // the sun's light at r: its half degree of width let the shadow's edge in softly
+    const sun = (r, mu) => {
+      const up = ss(-0.012, 0.012, mu - dip(r));
+      return up > 0 ? through(path(r, Math.max(mu, dip(r)))).map(v => v * up) : [0, 0, 0];
+    };
+    // the light scattered more than once, at two heights (1, 12 km) by the sun's height there (sin -0.2 .. 0.3, 11 steps):
+    // the second scattering, the rest as a series of it (Hillaire 2020), the ground giving back 0.2
+    const HS = [1, 12], N = 11, table = HS.map(h => Array.from({ length: N }, (_, m) => {
+      const mu = -0.2 + 0.05 * m, sd = [Math.sqrt(1 - mu * mu), 0, mu], r0 = RE + h, L2 = [0, 0, 0], F = [0, 0, 0], NT = 8, NP = 8, NS = 20;
+      for (let a = 0; a < NT; a++) for (let b = 0; b < NP; b++) {
+        const z = -1 + 2 * (a + 0.5) / NT, ph = 2 * Math.PI * (b + 0.5) / NP, c = Math.sqrt(1 - z * z), d = [c * Math.cos(ph), c * Math.sin(ph), z];
+        const disc = r0 * r0 * (z * z - 1) + RE * RE, hit = z < 0 && disc > 0, L = hit ? -r0 * z - Math.sqrt(disc) : len(r0, z), tv = [0, 0, 0];
+        const at = t => { const p = [d[0] * t, d[1] * t, r0 + d[2] * t], r = Math.hypot(...p); return [r, (p[0] * sd[0] + p[2] * sd[2]) / r]; };
+        for (let i = 0, prev = 0; i < NS; i++) {
+          const t = L * ((i + 1) / NS) ** 2, ds = t - prev, [r, smu] = at(L * ((i + 0.5) / NS) ** 2), q = dens(r - RE);
+          const T = through(tv.map((v, k) => v + 0.5 * q[k] * ds)), I = sun(r, smu);
+          for (let k = 0; k < 3; k++) { tv[k] += q[k] * ds; const w = T[k] * (RAY[k] * q[0] + 0.012 * q[1]) * ds / (NT * NP); L2[k] += w * I[k] / (4 * Math.PI); F[k] += w; }
+          prev = t;
+        }
+        if (hit) { const T = through(tv), [, smu] = at(L), I = sun(RE + 0.01, smu); for (let k = 0; k < 3; k++) L2[k] += T[k] * I[k] * Math.max(smu, 0) * 0.2 / Math.PI / (NT * NP); }
+      }
+      return L2.map((v, k) => v / (1 - F[k]));
+    }));
+    const more = (h, mu) => {
+      const x = clamp((mu + 0.2) / 0.5) * (N - 1), i = Math.min(Math.floor(x), N - 2), f = x - i, w = clamp((h - 1) / 11);
+      return [0, 1, 2].map(k => { const v = t => t[i][k] * (1 - f) + t[i + 1][k] * f; return v(table[0]) * (1 - w) + v(table[1]) * w; });
+    };
+    // (stop: a camera's shorter exposure while a low sun is in the sky)
+    const stop = z => 1 - 0.3 * (1 - ss(0.12, 0.454, z)) * ss(-0.06, 0.06, z);
+    const gain = z => (1 + 0.5 * (1 - ss(0.2, 0.75, z)) + 0.3 * (1 - ss(0, 0.2, z))) * (1 + 1.6 * (1 - ss(-0.1, 0, z))) * stop(z);
+    // the clear sky toward d (as physSky); glow: the share of the bright glow round the sun
+    const sky = (d, sd, glow) => {
+      const r0 = RE + 0.3, L = len(r0, d[2]), mu = d[0] * sd[0] + d[2] * sd[2], out = [0, 0, 0], tv = [0, 0, 0];
+      const pr = 0.0596831 * (1 + mu * mu), pm = 0.0795775 * (1 - glow) + glow * 0.1193662 * 0.36 * (1 + mu * mu) / (2.64 * (1.64 - 1.6 * mu) ** 1.5);
+      for (let i = 0, prev = 0; i < 12; i++) {
+        const t = L * ((i + 1) / 12) ** 2, ds = t - prev, tc = L * ((i + 0.5) / 12) ** 2, p = [d[0] * tc, d[1] * tc, r0 + d[2] * tc], r = Math.hypot(...p);
+        const q = dens(r - RE), smu = (p[0] * sd[0] + p[2] * sd[2]) / r, T = through(tv.map((v, k) => v + 0.5 * q[k] * ds)), I = sun(r, smu), M = more(r - RE, smu);
+        for (let k = 0; k < 3; k++) { const ray = RAY[k] * q[0], mie = 0.012 * q[1]; out[k] += T[k] * ds * (I[k] * (ray * pr + mie * pm) + M[k] * (ray + mie)); tv[k] += q[k] * ds; }
+        prev = t;
+      }
+      return out;
+    };
+    const toward = z => [Math.sqrt(1 - z * z), 0, z];
+    // the sky's light on level ground (over the sky; both hands alike)
+    const skyOn = z0 => {
+      const sd = toward(z0), E = [0, 0, 0];
+      for (let a = 0; a < 5; a++) for (let b = 0; b < 6; b++) {
+        const z = Math.sqrt((a + 0.5) / 5), c = Math.sqrt(1 - z * z), ph = Math.PI * (b + 0.5) / 6, v = sky([c * Math.cos(ph), c * Math.sin(ph), z], sd, 1);
+        for (let k = 0; k < 3; k++) E[k] += v[k];
+      }
+      return E;
+    };
+    // the air's own colour far off, by the way looked: away from the sun .. toward it in 5 steps, low down and 30 degrees up.
+    // (little of the glow round the sun: the storm stands between that air and the sun)
+    const hazeOn = (z0, k0) => {
+      const sd = toward(z0), H = new Float32Array(30);
+      [0.05, 0.5].forEach((z, e) => { for (let a = 0; a < 5; a++) {
+        const ca = -1 + 0.5 * a, c = Math.sqrt(1 - z * z);
+        H.set(sky([c * ca, c * Math.sqrt(1 - ca * ca), z], sd, 0.1).map(v => v * k0), 3 * (5 * e + a));
+      } });
+      return H;
+    };
+    const Z1 = 0.454, day = Array.from({ length: 8 }, (_, i) => sun(RE + 2.5 * i, Z1)), sky1 = skyOn(Z1), clear = z => (0.8 + 15.5 * Math.sqrt(Math.max(z, 0))) / 12.96;
+    // of the sun z = sin(its height): its light every 2.5 km up and the sky's, as shares of those by day (27 degrees and up: 1)
+    let was = NaN, now = null;
+    function light(z) {
+      if (z === was) return now;
+      was = z;
+      const g = gain(z) / gain(Z1), up = z < 0 ? gain(z) / gain(0) * stop(0) : stop(z), K = new Float32Array(24), low = z < Z1;
+      // (the air bends the light: a sun on the horizon is half a degree under it)
+      for (let i = 0; i < 8; i++) {
+        const v = low ? sun(RE + 2.5 * i, z + 0.0095 * (1 - ss(0, 0.2, z))) : null;
+        for (let k = 0; k < 3; k++) K[3 * i + k] = low ? up * Math.min(1, v[k] / day[i][k]) : 1;
+      }
+      const E = low ? skyOn(z) : null;
+      return now = { gain: gain(z), sun: K, haze: hazeOn(z, 24 * gain(z)), sky: low ? E.map((v, k) => clear(Z1) * g * (1 + 1.5 * (1 - ss(-0.08, 0.03, z))) * v / sky1[k]) : [clear(z), clear(z), clear(z)] };
+    }
+    // (a uniform: a const array this long is copied for each pixel: slow)
+    const glsl = `uniform vec3 airMS[${2 * N}];
+  vec3 airMore(float h, float mu) {
+    float x = clamp((mu + 0.2) / 0.5, 0.0, 1.0) * ${N - 1}.0; int i = min(int(x), ${N - 2}); float f = x - float(i);
+    return mix(mix(airMS[i], airMS[i + 1], f), mix(airMS[i + ${N}], airMS[i + ${N + 1}], f), clamp((h - 1.0) / 11.0, 0.0, 1.0));
+  }`;
+    return { light, glsl, table: new Float32Array(table.flat(2)) };
+  })();
   const NIGHT_GLSL = SKYGLOW_GLSL + `
   vec3 nightAmb() {
     // (the towns' light lights the cloud from below: an overcast over a town glows orange)
@@ -1256,44 +1370,67 @@ const Render = (() => {
   // deep blue overhead, the paler horizon), by the haze (Mie: the bright glow round the sun) and taken by the ozone (the
   // blue left overhead at twilight), marched along the view ray (12 steps, more near the eye) with each step's own path
   // to the sun (5 steps) and the earth's shadow.  Its sunsets, twilight and dimming come from that, not set colours.
-  // Scaled to the old gradient's brightness by day and brightened as the sun gets low (the eye adapting; the game's
-  // light barely dims at sunset, so a darker sky would look wrong behind lit cloud).  The eye 0.3 km up (the Plains).
+  // Scaled to the old gradient's brightness by day and brightened as the sun gets low (the eye adapting, airGain: the
+  // cloud's own light goes by the same).  The eye 0.3 km up (the Plains).
+  // Light scattered more than once is airMore below: without it all that lies in the earth's shadow -- the sky away from
+  // a set sun -- was black beside the orange.  Faded in below 27 degrees (by day the gradient's brightness has it already).
   const float SK_RE = 6360.0, SK_RA = 6420.0;
+  uniform float airGain;                                     // the eye adapting to a low sun (airLight)
   float skLen(float r, float mu) { return -r * mu + sqrt(max(r * r * (mu * mu - 1.0) + SK_RA * SK_RA, 0.0)); }
   vec3 skDens(float h) { return vec3(exp(-h / 8.0), exp(-h / 1.2), max(1.0 - abs(h - 25.0) / 15.0, 0.0)); }
   vec3 skExt(vec3 d) {
-    return vec3(5.802e-3, 13.558e-3, 33.1e-3) * d.x + 0.01332 * d.y + vec3(0.650e-3, 1.881e-3, 0.085e-3) * d.z;
+    return vec3(5.802e-3, 13.558e-3, 33.1e-3) * d.x + vec3(0.0110, 0.0133, 0.0165) * d.y + vec3(0.650e-3, 1.881e-3, 0.085e-3) * d.z;
   }
+  // the air on the way out to the sun from r, mu the cosine to the zenith (as airPath below)
+  float skCol(float r, float mu, float H) {
+    float c = sqrt(1.5708 * r / H), a = exp((SK_RE - r) / H) * c / ((c - 1.0) * abs(mu) + 1.0);
+    if (mu >= 0.0) return H * a;
+    float rt = r * sqrt(1.0 - mu * mu);
+    return H * (2.0 * sqrt(1.5708 * rt / H) * exp((SK_RE - rt) / H) - a);
+  }
+  vec3 skPath(float r, float mu) {
+    float q = min(r / (SK_RE + 25.0), 1.0);
+    float o = 1.0 - smoothstep(10.0, 40.0, r - SK_RE);
+    if (mu < 0.0) o = mix(2.0 - o, o, smoothstep(-0.02, 0.0, mu));  // (dipping: through the layer above on the far side too)
+    return vec3(skCol(r, mu, 8.0), 2.0 * skCol(r, mu, 1.2), 15.0 * o / sqrt(max(1.0 - q * q * (1.0 - mu * mu), 0.004)));
+  }
+  ${Air.glsl}
   vec3 physSky(vec3 rd) {
     rd = normalize(vec3(rd.xy, max(rd.z, 1e-4)));
     vec3 sd = normalize(sunDir);
     float r0 = SK_RE + 0.3, L = skLen(r0, rd.z), mu = dot(rd, sd), g = 0.8;
     float pr = 0.0596831 * (1.0 + mu * mu);
     float pm = 0.1193662 * (1.0 - g * g) * (1.0 + mu * mu) / ((2.0 + g * g) * pow(max(1.0 + g * g - 2.0 * g * mu, 1e-4), 1.5));
-    vec3 tv = vec3(0.0), sr = vec3(0.0), sm = vec3(0.0);
-    float prev = 0.0;
+    vec3 tv = vec3(0.0), c = vec3(0.0);
+    float prev = 0.0, more = 1.0 - smoothstep(0.2, 0.454, sd.z);
     for (int i = 0; i < 12; i++) {
       float f1 = float(i + 1) / 12.0, fc = (float(i) + 0.5) / 12.0;
       float t = L * f1 * f1, ds = t - prev;
       prev = t;
       vec3 p = vec3(0.0, 0.0, r0) + rd * (L * fc * fc);
       float r = length(p);
-      vec3 d = skDens(r - SK_RE);
+      vec3 d = skDens(r - SK_RE), ray = vec3(5.802e-3, 13.558e-3, 33.1e-3) * d.x;
+      float smu = dot(p, sd) / r, mie = 0.012 * d.y;
+      // (the earth's shadow with a soft edge a step wide: a hard one stood in the twilight as bands)
+      float up = smoothstep(-0.012, 0.012, smu + sqrt(max(1.0 - SK_RE * SK_RE / (r * r), 0.0)));
+      vec3 tau = skExt(tv + 0.5 * d * ds);
+      if (up > 0.0) c += up * exp(-tau - skExt(skPath(r, max(smu, -sqrt(max(1.0 - SK_RE * SK_RE / (r * r), 0.0)))))) * (ray * pr + mie * pm) * ds;
+      if (more > 0.0) c += more * exp(-tau) * (ray + mie) * airMore(r - SK_RE, smu) * ds;
       tv += d * ds;
-      float smu = dot(p, sd) / r;
-      if (smu < -sqrt(max(1.0 - SK_RE * SK_RE / (r * r), 0.0))) continue;     // in the earth's shadow
-      float ll = skLen(r, smu);
-      vec3 tl = vec3(0.0);
-      for (int j = 0; j < 5; j++) tl += skDens(length(p + sd * (ll * (float(j) + 0.5) / 5.0)) - SK_RE);
-      vec3 att = exp(-skExt(tv + tl * (ll / 5.0)));
-      sr += att * (d.x * ds);
-      sm += att * (d.y * ds);
     }
-    vec3 c = sr * vec3(5.802e-3, 13.558e-3, 33.1e-3) * pr + sm * 0.012 * pm;
-    float z = sd.z;
-    float gain = (1.0 + 0.5 * (1.0 - smoothstep(0.2, 0.75, z)) + 1.2 * (1.0 - smoothstep(0.0, 0.2, z)))
-               * (1.0 + 1.6 * (1.0 - smoothstep(-0.1, 0.0, z)));
-    return c * 24.0 * gain;
+    return c * 24.0 * airGain;
+  }
+  // the sunlight at a height (airLight: every 2.5 km), the moon's at night
+  uniform vec3 sunK[8]; uniform vec3 skyK;
+  uniform vec3 hazeK[10];
+  vec3 airHaze(vec3 rd) {
+    vec2 a = normalize(rd.xy + 1e-5), b = normalize(sunDir.xy + 1e-5);
+    float x = clamp(2.0 + 2.0 * dot(a, b), 0.0, 3.999); int i = int(x);
+    return mix(mix(hazeK[i], hazeK[i + 1], x - float(i)), mix(hazeK[i + 5], hazeK[i + 6], x - float(i)), clamp((rd.z - 0.05) / 0.45, 0.0, 1.0));
+  }
+  vec3 sunAt(vec3 p) {
+    float h = clamp(p.z * toKm.z / 2.5, 0.0, 6.999); int i = int(h);
+    return vec3(1.0, 0.95, 0.88) * 3.4 * dayK * mix(sunK[i], sunK[i + 1], h - float(i)) + MOONC * litMoon;
   }
   vec3 flashAt(vec3 p) {
     // (the lightning's light round the eye is in amb already, dimmed by the cloud above: not a second time here)
@@ -1764,15 +1901,17 @@ const Render = (() => {
       ['vec3 grd = alb * (SUN * sl * lit * 0.35 + amb * (0.10 + 0.30 * skyv) * (0.6 + 0.4 * n.z));',
        'vec3 grd = alb * (SUN * sl * lit * 0.35 + amb * (0.10 + 0.30 * skyv) * (0.6 + 0.4 * n.z));\n' +
        '      grd += alb * (SUN * max(sunDir.z, 0.0) * 0.35 * fdiff(lt.x) + amb * 0.3 * fdiff(lt.y));\n' +
-       '      vec3 mapL = vec3(0.68 * lit + 0.32 * (0.25 + 0.75 * skyv) + 0.7 * fdiff(lt.x));\n' +
+       '      // (the map is lit as by day: under a low sun its light and the sky\'s go by the air\'s)\n' +
+       '      vec3 sunG = sunK[0], skyG = pow(min(skyK, vec3(1.0)), vec3(0.35)) * (1.0 + 1.2 * smoothstep(-0.05, 0.05, sunDir.z) * (1.0 - smoothstep(0.1, 0.4, sunDir.z))); float gndUp = smoothstep(-0.02, 0.2, sunDir.z);\n' +
+       '      vec3 mapL = sunG * (0.68 * lit * gndUp + 0.7 * fdiff(lt.x)) + 0.32 * (0.25 + 0.75 * skyv) * skyG;\n' +
        '      if (prelit && gfxOn > 0.5) {\n' +
        '        vec2 so = media(g + vec3(0.0, 0.0, 1.2 / toKm.z), 0);\n' +
        '        float rso = clamp(so.y / (sig(so) + 1e-6), 0.0, 1.0);\n' +
-       '        vec3 sunL = mix(vec3(1.30, 0.95, 0.66), vec3(1.04, 1.0, 0.94), low);\n' +
+       '        vec3 sunL = vec3(1.04, 1.0, 0.94) * sunG;\n' +
        '        vec3 skyL = mix(vec3(0.82, 0.95, 1.22), vec3(0.88, 0.97, 1.12), skyv);\n' +
        '        vec3 difL = mix(vec3(0.88, 0.95, 1.12), vec3(0.80, 0.90, 1.20), rso * smoothstep(0.3, 3.0, so.y))' +
        (tintOk ? ' * stormTintC(so, sig(so), lt.x, skyv)' : '') + ';\n' +
-       '        mapL = 0.68 * lit * sunL + 0.32 * (0.25 + 0.75 * skyv) * skyL + 0.7 * fdiff(lt.x) * difL;\n' +
+       '        mapL = 0.68 * lit * gndUp * sunL + 0.32 * (0.25 + 0.75 * skyv) * skyL * skyG + 0.7 * fdiff(lt.x) * difL * sunG;\n' +
        '      }\n' +
        '      if (prelit) grd = pow(ga.rgb, vec3(2.2)) * mapL;'],
     ];
@@ -1792,13 +1931,16 @@ const Render = (() => {
        '    c = mix(c, vec3(0.66, 0.53, 0.38) * (0.75 + 0.5 * max(sunDir.z, 0.0)), dustHaze * (0.3 + 0.6 * pow(1.0 - abs(rd.z), 2.0)));\n' +
        '    c = mix(nightSky(rd), c, dayK) + PWS;\n'],
       ['    SUN = mix(vec3(1.0, 0.55, 0.28) * 2.4, vec3(1.0, 0.95, 0.88) * 3.4, low);\n',
-       '    SUN = mix(vec3(1.0, 0.55, 0.28) * 2.4, vec3(1.0, 0.95, 0.88) * 3.4, low) * dayK;\n'],
+       '    SUN = vec3(1.0, 0.95, 0.88) * 3.4 * dayK * sunK[0];\n'],
       ['    vec3 amb = vec3(0.40, 0.50, 0.68);\n', '    // the clear sky lights less as the sun gets low: 0.8 + 15.5 sqrt(sin h) klx (IES clear sky), as a share of that at 38 degrees\n' +
-       '    float skyEl = litSky > 0.0 ? (0.8 + 15.5 * sqrt(max(sunDir.z, 0.0))) / 12.96 : 1.0;\n' +
+       '    vec3 skyEl = litSky > 0.0 ? skyK : vec3(1.0);\n' +
        '    vec3 amb = mix(nightAmb(), vec3(0.40, 0.50, 0.68) * skyEl, dayK) + flashC;\n'],
       ['    vec3 haze = mix(vec3(0.70, 0.62, 0.55), vec3(0.64, 0.71, 0.80), low);\n',
        '    PWS = pwM > 0 ? pwSky(rd) : vec3(0.0);\n' +
-       '    vec3 haze = mix(mix(vec3(0.70, 0.62, 0.55), vec3(0.64, 0.71, 0.80), low), vec3(0.64, 0.51, 0.36), dustHaze) * mix(0.025, 1.0, dayK) + flashC * 0.5 + PWS;\n'],
+       '    vec3 haze = mix(mix(vec3(0.70, 0.62, 0.55), vec3(0.64, 0.71, 0.80), low), vec3(0.64, 0.51, 0.36), dustHaze) * mix(0.025, 1.0, dayK) + flashC * 0.5 + PWS;\n' +
+       '    // under a low sun the air far off has the colour of the sky low down that way, not one pale grey all round\n' +
+       '    float hzLow = gfxOn > 0.5 ? (1.0 - smoothstep(0.1, 0.4, sunDir.z)) * (1.0 - dustHaze) : 0.0;\n' +
+       '    if (hzLow > 0.0) haze = mix(haze, airHaze(rd) * dayK + nightBase(rd) * (1.0 - dayK) + flashC * 0.5 + PWS, hzLow);\n'],
       // (the map's light mapL from geoHooks; lightning lights it the more in its own blue-white with gfxOn)
       ['      if (prelit) grd = pow(ga.rgb, vec3(2.2)) * mapL;',
        '      if (prelit) grd = pow(ga.rgb, vec3(2.2)) * mapL * mix(0.03 + 0.03 * moonK, 1.0, dayK);\n' +
@@ -1810,12 +1952,9 @@ const Render = (() => {
        '        grd += E.a > 0.5 ? E.rgb * E.rgb * 1.4 * lampK : alb * E.rgb * 3.0;\n' +
        '      }'],
       ['    c = aces(c * 0.85);', '    c = aces(c * 0.85 * expo);'],
-      // (3.4.3) the sun's disk 8x the sunlight high up, down to ~2.6x on the horizon and redder (its light through
-      // ~40 airmasses: the blue and green taken out), its glow halved; it was 8x at every height, a white blob at sunset
+      // the sun's disk 8x the sunlight, which the air has reddened and dimmed (sunK), its glow halved when low
       ['    SUNC = SUN * (smoothstep(0.99955, 0.9998, s) * 8.0 + pow(s, 80.0) * 0.10);\n',
-       '    float sLow = smoothstep(0.0, 0.35, sunDir.z);\n' +
-       '    vec3 sRed = vec3(1.0, mix(0.48, 1.0, sLow), mix(0.18, 1.0, sLow));\n' +
-       '    SUNC = SUN * sRed * (smoothstep(0.99955, 0.9998, s) * mix(2.6, 8.0, sLow) + pow(s, 80.0) * mix(0.05, 0.10, sLow));\n'],
+       '    SUNC = SUN * (smoothstep(0.99955, 0.9998, s) * 8.0 + pow(s, 80.0) * mix(0.05, 0.10, smoothstep(0.0, 0.35, sunDir.z)));\n'],
     ];
     if (nightHooks.every(([a]) => src.split(a).length === 2)) for (const [a, b] of nightHooks) src = src.replace(a, b);
     else console.warn('chase: night hooks not found:', nightHooks.filter(([a]) => src.split(a).length !== 2).map(([a]) => a.trim().slice(0, 40)));
@@ -1845,7 +1984,7 @@ const Render = (() => {
     // the light coming up off the ground
     const sHook = 'vec3 S = albedo * (SUN * L * 4.5 + ';
     const mWd = 'vec3 wd = normalize(sunDir / toKm);', mC = '      float cth = dot(rd, sunDir);', mSky = '    vec3 bg = sky(rd);\n';
-    // (after sky(): at night sunDir stays just over the horizon, and the sun's disc would show in the moon's light)
+    // (after sky(): the sun's disc is not to show in the moon's light)
     if ([mWd, mC, mSky].every(h => src.split(h).length === 2)) src = src.replace(mWd, 'vec3 wd = normalize(litDir / toKm);').replace(mC, '      float cth = dot(rd, litDir);').replace(mSky, mSky + '    SUN += MOONC * litMoon;\n');
     else console.warn('chase: moonlight hooks not found');
     // and the light diffused down through the cloud above (fdiff): the storm's base grey, not black
@@ -1919,12 +2058,12 @@ const Render = (() => {
         }
       }`],
       ['for (int i = 0; i < 900; i++) {', 'for (int i = 0; i < 2400; i++) {'],
-      ['        vec2 s = media(p, 2);\n', '        gStepKm = stepKmAt(t * kmPer, dt * kmPer);\n        vec2 s = media(p, 2);\n'],
+      ['        vec2 s = media(p, 2);\n', '        gStepKm = dt * kmPer; gFineKm = stepKmAt(t * kmPer, gStepKm);\n        vec2 s = media(p, 2);\n'],
       ['        float dsh = clamp(gDust / (sg + 1e-6), 0.0, 1.0);\n', `        float dsh = clamp(gDust / (sg + 1e-6), 0.0, 1.0);
         if (srch > 0.0) {                                       // looking for the edge between back (clear) and hit (not)
           if (sg > 1e-3) hit = t; else back = t;
           srch -= 1.0;
-          if (srch > 0.5 && (hit - back) * kmPer > gStepKm) { t = mix(back, hit, 0.5); continue; }
+          if (srch > 0.5 && (hit - back) * kmPer > gFineKm) { t = mix(back, hit, 0.5); continue; }
           srch = -1.0;                                          // found: goes on from its near end
           if (sg <= 1e-3) { t = hit; continue; }
         }\n`],
@@ -1940,7 +2079,7 @@ const Render = (() => {
             lastClear = t - go;
           } else {
             lastClear = t;
-            t += max(run, min(go, stepForCell(p, min(dt * 1.8, marchJ.w * gStepKm / kmPer), 0.6, sampledCell) * rayScale));
+            t += max(run, min(go, stepForCell(p, min(dt * 1.8, marchJ.w * min(gStepKm, marchA.z * gFineKm) / kmPer), 0.6, sampledCell) * rayScale));
           }
           entering = true;
           continue;
@@ -1958,12 +2097,19 @@ const Render = (() => {
         // entire funnel. Keep the old distant and Simulation Priority cost.
         float rainStep = quality > 0 && insN > 0 ? mix(2.0, 4.0, smoothstep(1.5, 4.0, t * kmPer)) : 4.0;
         // (3.4.10) by what a step adds to the picture: longer deep inside (in thin cloud at an edge it made dots).  It grows by nearStep.z at most from one step to the next: thin air before a dense core is no surprise
-        if (fresh) grown = gStepKm;
-        float dk = min(clamp(marchK.x / max(sg * T, 1e-4), gStepKm, max(gStepKm, mix(marchK.y, gStepKm, smoothstep(0.5 * marchJ.x, marchJ.x, T)))), max(grown * nearStep.z, gStepKm));
+        if (fresh) grown = 2.0 * gFineKm;
+        float dk = min(clamp(marchK.x / max(sg * T, 1e-4), gFineKm, max(gStepKm, mix(marchK.y, gStepKm, smoothstep(0.5 * marchJ.x, marchJ.x, T)))), max(grown * nearStep.z, gFineKm));
         if (quality == 0) dk = gStepKm;
         grown = dk;
         float dl = dk * gRef / kmPer, deep = mix(marchJ.z, 1.0, smoothstep(0.08, 0.5, T));
         float stride = stepForCell(p, dl, mix(rainStep, 0.6, cloudPart) * deep, sampledCell) * rayScale;
+        // A long step in thin cloud ended anywhere in the dense cloud behind it, each pixel at another depth of its lit
+        // skin: grain.  One look at where it would end, and it goes only as far as what is there adds little to the picture.
+        if (quality > 0 && marchA.x > 0.0 && cloudPart > 0.0 && stride * kmPer > 2.0 * gFineKm) {
+          vec3 q = p + rd * stride;
+          float sq = 25.0 * gkg(gridAt(q, false)).x * density * (dnRho > 0.5 ? CLOUD_AIR * airRho(q.z * toKm.z) : 1.0);
+          if (sq > 1.5 * sg) stride = clamp(marchA.x / max(sq * T, 1e-4), marchA.y * gFineKm, stride * kmPer) / kmPer;
+        }
         // Rain and dust in front of a funnel: the long stride only as far as
         // there is no cloud. From there the cloud's own step, or one faint
         // sample of rain carried the ray through the funnel unseen.
@@ -2136,10 +2282,23 @@ const Render = (() => {
     if (cloudContrast != 1.0 && T < 0.995) {
       vec3 Lc = col / (1.0 - T);
       // (3.4.10) on the light as it is shown: before the night's gain it crushed every night cloud to black
-      float l = max(dot(Lc, vec3(0.2126, 0.7152, 0.0722)) * (toneExpo > 0.0 ? expo : 1.0), 1e-4), piv = 0.55;
-      col *= pow(l / piv, cloudContrast - 1.0);
+      // (bright cloud spread no further than 4 x the grey: white already, it only burnt out what form it had)
+      // (about the grey of this light: about the day's, dusk went black)
+      float piv = 0.55 * (toneExpo > 0.0 ? mix(1.0, clamp(1.15 * expo * dayK * dot(skyK, vec3(0.2126, 0.7152, 0.0722)), 0.15, 1.0), smoothstep(0.0, 0.1, dayK) * (1.0 - smoothstep(0.2, 0.45, sunDir.z))) : 1.0);
+      float l = clamp(dot(Lc, vec3(0.2126, 0.7152, 0.0722)) * (toneExpo > 0.0 ? expo : 1.0), 1e-4, 4.0 * piv);
+      // (half as strong once the sun is down: under a storm there was nothing left to see)
+      col *= pow(l / piv, (cloudContrast - 1.0) * (toneExpo > 0.0 ? mix(0.5, 1.0, smoothstep(-0.05, 0.05, sunDir.z)) : 1.0));
+    }
+    // toward a low sun cloud scatters its light forward tens of times over: kept under what a screen shows as plain white
+    if (T < 0.995 && sunDir.z < 0.45) {
+      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722)) / (1.0 - T) * (toneExpo > 0.0 ? expo : 1.0), over = max(lum - 0.8, 0.0);
+      if (over > 0.0) col *= mix(1.0, (0.8 + over / (1.0 + over / 0.9)) / lum, 1.0 - smoothstep(0.2, 0.45, sunDir.z));
     }
     ${tail}`);
+    // the sun's light on cloud by its height: the tops still lit when the base is in the earth's shadow
+    const byHeight = [['SUN * L * ', 2], ['SUN * max(litDir.z, 0.0) * 1.1 * ', 2]];
+    if (byHeight.every(([h, n]) => src.split(h).length === n + 1)) for (const [h] of byHeight) src = src.replaceAll(h, h.replace('SUN', 'sunAt(p)'));
+    else console.warn('chase: sunlight hooks not found; the cloud lit as at the ground');
     src = src.replace('    /*quad*/\n', () => OFF_QUAD);
     return src;
   }
@@ -2419,8 +2578,8 @@ const Render = (() => {
       ['i < 2400; i++', `i < (${off('ref')} ? 9600 : 2400); i++`, 1],
     ];
     // (steps by range: ref keeps the detail and the edges of the usual step)
-    if (src.includes('gStepKm = stepKmAt(')) H.push(
-      ['gStepKm = stepKmAt(t * kmPer, dt * kmPer);', `if (${off('ref')}) gRef = 0.25;\n        gStepKm = stepKmAt(t * kmPer, dt / gRef * kmPer);`, 1],
+    if (src.includes('gFineKm = stepKmAt(')) H.push(
+      ['gStepKm = dt * kmPer; gFineKm = ', `if (${off('ref')}) gRef = 0.25;\n        gStepKm = dt / gRef * kmPer; gFineKm = `, 1],
       ['wS < marchK.z', `${on('ref')} && wS < marchK.z`, 1]);
     if (!lo) H.push(
       ['farMarch(ro, rd, tg, jit, ', `farMarch(ro, rd, tg, ${off('jitter')} ? 0.5 : jit, `, 1],
@@ -4962,7 +5121,7 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
   function lightDir(view) {
     const n = view.night, moon = n && !(n.dayK > 0) && n.moonK > 0 && n.moonDir[2] > 0 && view.moonLit !== 0;
     litNow.dir = moon ? n.moonDir : view.sun;
-    litNow.k = moon ? n.moonK * (n.el === undefined ? 1 : Math.max(0, Math.min(1, (-9 - n.el) / 3))) : 0;     // (view.sun stays 2 degrees up at night)
+    litNow.k = moon ? n.moonK * (n.el === undefined ? 1 : Math.max(0, Math.min(1, (-9 - n.el) / 3))) : 0;     // (view.sun stays 9 degrees down at night)
   }
   function advance(G, sun, dens, rain, load = 0) {
     const now = performance.now(), rare = perf.slow ? 2 : 1;
@@ -5075,7 +5234,10 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     return cellN.map(v => 1 / v);
   }
   function occBuild(slot, tex, n, b, top, all) {
-    const { G } = all, B = OCC.B, bx = Math.ceil(n.nx / B), by = Math.ceil(n.ny / B), bz = Math.ceil(n.nz / B);
+    const { G } = all, B = OCC.B, bx = Math.ceil(n.nx / B), by = Math.ceil(n.ny / B);
+    // (in whole draws of M layers, the ones over the top empty: Direct3D makes a program anew for every number of layers
+    // it writes, and with fewer than the start had made ready the game stood still for 2 s)
+    const bz = Math.ceil(n.nz / B / occ.M) * occ.M;
     const span = [b[2] - b[0], b[3] - b[1], top], dims = [n.nx, n.ny, n.nz], isMain = slot === 4;
     const cellKm = span[0] / n.nx / G.k, A = occ.a[slot], Bt = occ.b[slot];
     for (const t of [A, Bt]) { alloc3D(t, gl.RG8, bx, by, bz, gl.RG, gl.UNSIGNED_BYTE, null); }
@@ -5942,6 +6104,7 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     gl.uniform1f(u.density, view.density); gl.uniform1f(u.rain, view.rain);
     gl.uniform1f(u.relief, view.relief);
     gl.uniform1f(u.litSky, skyOn);
+    if (u.sunK) { const a = Air.light(view.sun[2]); gl.uniform3fv(u.sunK, a.sun); gl.uniform3f(u.skyK, ...a.sky); gl.uniform1f(u.airGain, a.gain); gl.uniform3fv(u.hazeK, a.haze); gl.uniform3fv(u.airMS, Air.table); }
     if (u.swirl) swirlUniforms(u, view, G, shownT() || 0);
     if (u.nestLit) gl.uniform3f(u.nestLit, view.nestLit === undefined ? NEST_LIT : +view.nestLit, view.nl1 || 0.12, view.nl2 || 0.8);
     gl.uniform1f(u.litNear, view.litNear === undefined ? 1 : view.litNear);
@@ -6035,8 +6198,9 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     gl.uniform1i(u.quality, view.quality);
     if (u.nearStep) {
       const v = (k, d) => view[k] === undefined ? d : view[k];
-      gl.uniform4f(u.nearStep, v('n0', 0), v('n1', 0.018), v('n2', 1.6), v('n3', 1));
-      gl.uniform4f(u.marchK, v('m0', 0.4), v('m1', 0.8), v('m2', 0.02), v('m3', 0.015));
+      gl.uniform4f(u.nearStep, v('n0', 0.04), v('n1', 0.008), v('n2', 1.25), v('n3', 3));
+      gl.uniform3f(u.marchA, v('a0', 0.4), v('a1', 2), v('a2', 3));
+      gl.uniform4f(u.marchK, v('m0', 0.4), v('m1', 0.4), v('m2', 0.02), v('m3', 0.015));
       gl.uniform4f(u.marchJ, v('j0', 0.3), v('j1', 0), v('j2', 2), v('j3', 1.8));
     }
     gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_3D, lightTex); gl.uniform1i(u.lightTex, 5);

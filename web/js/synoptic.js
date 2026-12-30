@@ -350,7 +350,7 @@ const Syn = (() => {
   async function soundingAt(x, y) {
     try {
       const body = showingRun() ? { run: true, x, y } : { settings: (store(), readSetupFromForm(), S.setup), hour: +$('synHour').value, x, y };
-      if (!showingRun() && !on()) { alert('Turn on "Simulate the atmosphere" first (Weather tab).'); return; }
+      if (!showingRun() && !on()) { notify('Turn on "Simulate the atmosphere" first (Weather tab).'); return; }
       $('synSndTitle').textContent = 'Building the sounding…';
       const d = await getJSON('/api/synoptic/sounding', body);
       st.point = [x, y];

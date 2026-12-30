@@ -497,7 +497,7 @@ def parse_wyoming(text: str, title: str = "Wyoming sounding") -> Sounding:
     cols = lines[hdr].split()
     rows = []
     for ln in lines[hdr + 1:]:
-        if not ln.strip() or ln.strip().startswith("-"):
+        if not ln.strip() or ln.strip().startswith("-") or re.match(r"\s*hPa\b", ln):      # (the units line)
             continue
         if re.match(r"\s*[A-Za-z]", ln):
             break

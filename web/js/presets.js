@@ -50,29 +50,30 @@ const Presets = (() => {
   // the setup for the next run (what Start new run would use), or the settings of the run on the map
   async function save(fromRun) {
     const settings = fromRun ? S.run && S.run.settings : readSetupFromForm();
-    if (!settings) { alert('There is no run to save.'); return; }
-    const name = prompt(fromRun ? "Save this run's settings as:" : 'Save the setup as:', suggested(settings));
+    if (!settings) { notify('There is no run to save.'); return; }
+    const name = await ask(fromRun ? "Save this run's settings as:" : 'Save the setup as:', 'Save', suggested(settings));
     if (!name || !name.trim()) return;
     if (items.some(i => i.name.toLowerCase() === name.trim().toLowerCase()) &&
-        !confirm(`"${name.trim()}" is saved already. Replace it?`)) return;
+        !await ask(`"${name.trim()}" is saved already. Replace it?`, 'Replace')) return;
     try {
       const got = await getJSON('/api/setups/save', { name: name.trim(), settings });
       await refresh();
-      if (got.warnings.length) alert(got.warnings.join('\n\n'));
+      if (got.warnings.length) notify(got.warnings.join('\n\n'));
       note(`Saved "${got.name}" (in the viewer's setups folder).`);
-    } catch (e) { alert('Save: ' + e.message); }
+    } catch (e) { notify('Save: ' + e.message); }
   }
 
   async function load(name) {
     if (runActive()) {
-      if (!confirm(`Loading "${name}" stops the current run (its frames and Level II files are kept). Go on?`)) return;
-      try { await requestStop(S.run.run_id); } catch (e) { alert('Stop: ' + e.message); return; }
+      const id = S.run.run_id;
+      if (!await ask(`Stop the current run and load "${name}"?\n\nThe run's frames and Level II files are kept.`, 'Stop and load')) return;
+      try { await requestStop(id); } catch (e) { notify('Stop: ' + e.message); return; }
     }
     try {
       const d = await getJSON('/api/setups/get?name=' + encodeURIComponent(name));
       await useSetup(d.settings);
       note(`Loaded "${d.name}". Launch run starts it.`);
-    } catch (e) { alert('Load: ' + e.message); }
+    } catch (e) { notify('Load: ' + e.message); }
   }
 
   function exportFile(name) {
@@ -84,12 +85,12 @@ const Presets = (() => {
   }
 
   async function show(name) {
-    try { await getJSON('/api/setups/reveal', name ? { name } : {}); } catch (e) { alert('Show: ' + e.message); }
+    try { await getJSON('/api/setups/reveal', name ? { name } : {}); } catch (e) { notify('Show: ' + e.message); }
   }
 
   async function remove(name) {
-    if (!confirm(`Delete the saved setup "${name}"? (Its file is removed from the setups folder.)`)) return;
-    try { await getJSON('/api/setups/delete', { name }); await refresh(); } catch (e) { alert('Delete: ' + e.message); }
+    if (!await ask(`Delete the saved setup "${name}"?\n\nIts file is removed from the setups folder.`, 'Delete')) return;
+    try { await getJSON('/api/setups/delete', { name }); await refresh(); } catch (e) { notify('Delete: ' + e.message); }
   }
 
   // setups someone sent (or a run's settings.json): copied into the setups folder
@@ -104,9 +105,9 @@ const Presets = (() => {
       } catch (e) { failed.push(`${f.name}: ${e.message}`); }
     }
     await refresh();
-    if (failed.length) alert('Not opened:\n' + failed.join('\n'));
-    if (warns.length) alert(warns.join('\n\n'));
-    if (done.length === 1 && confirm(`Opened "${done[0]}". Load it now?`)) await load(done[0]);
+    if (failed.length) notify('Not opened:\n' + failed.join('\n'));
+    if (warns.length) notify(warns.join('\n\n'));
+    if (done.length === 1 && await ask(`Opened "${done[0]}". Load it now?`, 'Load it')) await load(done[0]);
     else if (done.length) note(`Opened ${plural(done.length, 'setup')}: ${done.join(', ')}.`);
   }
 

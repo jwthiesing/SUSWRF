@@ -157,10 +157,10 @@ const WildTab = (() => {
     g.fillStyle = '#ff7a1f'; g.fill(); g.strokeStyle = '#200'; g.lineWidth = 1; g.stroke();
   }
   function init() {
-    $('winSetup').onclick = () => snow($('winKind').value).catch(e => alert('Winter mode: ' + e.message));
-    $('fireSetup').onclick = () => fireWeather().catch(e => alert('Fire weather: ' + e.message));
-    $('crownSetup').onclick = () => pyro(true).catch(e => alert('Crown fire: ' + e.message));
-    $('pyroSetup').onclick = () => pyro().catch(e => alert('Pyrocumulus: ' + e.message));
+    $('winSetup').onclick = () => snow($('winKind').value).catch(e => notify('Winter mode: ' + e.message));
+    $('fireSetup').onclick = () => fireWeather().catch(e => notify('Fire weather: ' + e.message));
+    $('crownSetup').onclick = () => pyro(true).catch(e => notify('Crown fire: ' + e.message));
+    $('pyroSetup').onclick = () => pyro().catch(e => notify('Pyrocumulus: ' + e.message));
     for (const id of ['winKind', 'winLake']) $(id).onchange = show;
     for (const id of ['winOn', 'winKind', 'winLake', 'winLen', 'winWid', 'winDomain', 'winLakeC', 'fireOn']) $(id).addEventListener('change', () => { if (S.setup) { S.setup.winter = winter(); S.setup.fire = fire(); } map.redraw(); });
     $('toolIgnite').onclick = () => setTool('ignite');

@@ -453,6 +453,21 @@ class TornadoZoom:
         if n is not None and lvl._parent_of(n.parent_rect()) is None:
             lvl.place(lvl._parent_rect_at(*lvl.pins.get(CORE_PIN, (x, y))), None, old=n)
 
+    def rolled_back(self, t: float) -> None:
+        """The run went back to model time ``t`` (its nests are gone): its track ends there, the box goes back to where
+        its vortex was then, and it looks for it and places its nests again at once."""
+        kept = [q for q in self.track if q[0] <= t]
+        if len(kept) < len(self.track) and kept and t - kept[-1][0] <= 2.0 * FOLLOW_EVERY:
+            self.x, self.y = float(kept[-1][1]), float(kept[-1][2])
+            for lvl in self.chain:
+                lvl.pins[self.pin] = (self.x, self.y)
+        self.track = kept
+        self.found = self.lost_since = None
+        self.next_follow = self.next_seed = t
+        self.core_next, self.core_xy, self.core_last, self.core_v, self.core_lost = -math.inf, None, None, (0.0, 0.0), None
+        if self.core is not None:
+            self.core.pins.pop(CORE_PIN, None)
+
     def finest(self):
         """The finest level's pinned nest (its Patch), or None while it is not placed."""
         n = next((m for m in self.chain[-1].items if m.pin == self.pin), None)

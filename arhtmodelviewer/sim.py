@@ -835,7 +835,8 @@ class Simulation:
             if suite is None:
                 raise ValueError(f"unknown ArWen physics suite {phys.suite!r}")
             if suite["surface"] and (motion[0] or motion[1]):
-                self._domain_motion = motion          # the domain moves with it instead (Engine.domain_motion)
+                # the domain moves with it instead (Engine.domain_motion), or follows its storms (None)
+                self._domain_motion = None if follow else motion
                 # ArWen's surface layer and PBL see the model wind: on a moving grid that is
                 # not the wind over the ground, so suites with surface physics stay fixed to it
                 motion = (0.0, 0.0)
@@ -849,7 +850,7 @@ class Simulation:
             self.notes.append("terrain is not used in hurricane or synoptic runs yet: the ground is flat")
         if self.terrain_on and (motion[0] or motion[1]) and not self.ground_fixed:
             # the ground cannot slide under a moving grid: the domain moves over it in steps instead
-            self._domain_motion = motion
+            self._domain_motion = None if follow else motion
             motion = (0.0, 0.0)
             follow = False
             self.ground_fixed = True
@@ -872,7 +873,7 @@ class Simulation:
             self._build_synoptic(start)
             if not self.ground_fixed and not still:   # from the simulated centre column, not the library sounding
                 motion = self._motion("rm" if follow else s.get("grid_motion", "rm"))
-        if not follow and self._domain_motion is None:
+        if not follow and not self.ground_fixed:
             # a domain at its size limit rides the set motion with the grid instead of chasing updrafts
             # (left splits and far-off cells dragged it away from the right movers)
             self._domain_motion = motion

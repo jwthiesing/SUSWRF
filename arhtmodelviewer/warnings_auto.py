@@ -246,10 +246,13 @@ class WarningCenter:
                          and math.hypot(w["anchor"][0] - px, w["anchor"][1] - py) < TOR_SAME))
                      and (w["kind"] == kind or (kind != "TOR" and RANK[w["kind"]] > RANK[kind]))]
             if cover and not (mine and _inside(mine[-1]["poly"], px, py)):
-                if kind == "TOR":
-                    mine = [w for w in cover if w["kind"] == "TOR"]
-                else:
+                if kind != "TOR":
                     continue
+                here = [w for w in cover if _inside(w["poly"], px, py)]
+                if here:
+                    mine = here
+                elif not mine:           # only near another storm's warning: covered by it, and that one stays (each
+                    continue             # used to end the other's and issue its own, every minute)
             # an upgrade ends the storm's lower products (its SPS once it is warned, both once a tornado is)
             for low in self.items:
                 if low["active"] and low["storm"] == s["storm"] and RANK[low["kind"]] < RANK[kind]:

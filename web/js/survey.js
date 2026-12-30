@@ -44,7 +44,7 @@ const Survey = (() => {
   async function open(runId) {
     build();
     current = runId || null;
-    $('svOverlay').classList.remove('hidden');
+    openModal($('svOverlay'));
     $('svSummary').textContent = 'Reading the run…';
     const body = $('svTable').querySelector('tbody');
     body.innerHTML = '';

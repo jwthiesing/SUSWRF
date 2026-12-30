@@ -746,8 +746,8 @@ const imageryP = Promise.allSettled(Object.entries(searches).map(async ([k, body
 Promise.all([tileJsonP, Promise.race([imageryP, new Promise(r => setTimeout(r, 6000))])]).then(([u]) => { tileUrl = u; });
 
 const tiles = new Map(); // "tx,ty" -> tile
-let reqId = 0, inFlight = 0;
-const MAX_IN_FLIGHT = 5;
+let reqId = 0, inFlight = 0, photoBusy = 0;
+const MAX_IN_FLIGHT = 5, MAX_PHOTOS = 2;      // tiles being built, and photos being asked for again
 
 function geometry(d, uv) {
   const g = new THREE.BufferGeometry();
@@ -782,7 +782,13 @@ function disposeGround(t) {
   if (t.trees) { t.trees = null; treesDirty = true; }
 }
 
+// a tile whose photo could not be fetched asks for it again: after 5 s, then twice as long each time, 5 min at most
+function photoFailed(t, d) {
+  t.photoAt = d.again ? performance.now() + Math.min(300, 5 * 2 ** (t.photoTries || 0)) * 1000 : 0;
+  t.photoTries = (t.photoTries || 0) + 1;
+}
 function applyImagery(t, d) {
+  t.photoAt = t.photoTries = 0;
   disposeGround(t);
   const photo = dataTexture(d.photo, d.photoSize, true, true);
   const wa = d.wa ? dataTexture(d.wa, 512, false, false) : null;
@@ -809,6 +815,7 @@ worker.onmessage = e => {
   const d = e.data;
   if (d.type === 'log') { console.warn(d.msg); return; }
   if (d.type !== 'buildings' && d.type !== 'imagery') inFlight--;   // the worker is free for the next request
+  if (d.photoOnly) photoBusy--;
   replyQ.push(d);
 };
 function replyBytes(d) {
@@ -844,7 +851,7 @@ function applyReplies() {
     const t = tiles.get(`${d.tx},${d.ty}`);
     if (!t || t.reqId !== d.id) continue;           // unloaded or superseded: costs nothing
     if (d.type === 'buildings') applyBuildings(t, d);
-    else if (d.type === 'imagery') applyImagery(t, d);
+    else if (d.type === 'imagery') { if (d.ok === false) photoFailed(t, d); else applyImagery(t, d); }
     else applyTerrain(t, d);
     bytes += replyBytes(d);
     if (performance.now() - t0 > REPLY_MS || bytes > REPLY_BYTES) break;
@@ -953,13 +960,20 @@ function updateTiles(x, z) {
   if (!tileUrl) return;
   const now = performance.now();
   const todo = [...tiles.values()].filter(t => !t.loading && t.lod !== t.want && now >= t.retryAt).sort((a, b) => a.ring - b.ring);
+  const ask = (t, lod, photoOnly) => worker.postMessage({ id: t.reqId, tx: t.tx, ty: t.ty, lod, tileSize: TILE_SIZE, ox: t.ox, oz: t.oz, url: tileUrl,
+    img: IMG, lms: landmarksForTile(t.ox, t.oz), photoOnly });
   for (const t of todo) {
     if (inFlight >= MAX_IN_FLIGHT) break;
     t.loading = true;
+    t.photoAt = 0;                                  // (this asks for its photo too)
     t.reqId = ++reqId;
     inFlight++;
-    worker.postMessage({ id: t.reqId, tx: t.tx, ty: t.ty, lod: t.want, tileSize: TILE_SIZE, ox: t.ox, oz: t.oz, url: tileUrl, img: IMG, lms: landmarksForTile(t.ox, t.oz) });
+    ask(t, t.want, false);
   }
+  if (photoBusy >= MAX_PHOTOS) return;
+  let next = null;
+  for (const t of tiles.values()) if (t.photoAt && now >= t.photoAt && !t.loading && (!next || t.ring < next.ring)) next = t;
+  if (next) { next.photoAt = 0; photoBusy++; ask(next, next.lod, true); }
 }
 
 // ------------------------------------------------ ground queries

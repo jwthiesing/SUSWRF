@@ -35,7 +35,7 @@ const SndEdit = (() => {
 
   // ---------------------------------------------------------------- open / close
   async function open() {
-    if (!S.snd) { alert('Load a sounding first.'); return; }
+    if (!S.snd) { notify('Load a sounding first.'); return; }
     let base, first;
     try {
       // the profile itself, without the Setup panel's changes: they apply on top of it
@@ -47,21 +47,21 @@ const SndEdit = (() => {
       // the parameters as they start: changes are shown against these (the editor's own text of the
       // profile, so rounding does not show up as a change)
       first = await getJSON('/api/sounding/load', { spec: previewSpec(), south: southern() });
-    } catch (e) { alert('Sounding: ' + e.message); return; }
+    } catch (e) { notify('Sounding: ' + e.message); return; }
     orig = clone(L);
     preview = first; refDiag = first.diag;
     undo = []; redo = []; sel = -1; hover = null; drag = null; dirty = false;
     el('seTitle').value = title;
     el('seError').textContent = '';
-    el('sndEditor').classList.remove('hidden');
+    openModal(el('sndEditor'));
     isOpen = true;
     renderTable(); draw(); showDiag(); status();
     el('seClose').focus();
   }
 
-  function close(force) {
+  async function close(force) {
     if (!isOpen) return;
-    if (!force && dirty && !confirm('Close the sounding editor and lose your changes?')) return;
+    if (!force && dirty && !await ask('Close the sounding editor and lose your changes?', 'Close and lose them')) return;
     isOpen = false; drag = null;
     clearTimeout(timer);
     el('sndEditor').classList.add('hidden');
@@ -235,12 +235,12 @@ const SndEdit = (() => {
   async function save() {
     markEdited();
     const def = name().replace(/[<>:"/\\|?*]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'sounding';
-    const typed = prompt('Save the edited sounding in the library (data\\imported\\soundings) as:', def);
+    const typed = await ask('Save the edited sounding in the library (data\\imported\\soundings) as:', 'Save', def);
     if (!typed || !typed.trim()) return;
     const file = typed.trim().replace(/\.txt$/i, '') + '.txt';
     const there = S.soundingFiles.some(f => /[\\/]imported[\\/]soundings[\\/]/i.test(f.path) &&
                                             f.path.split(/[\\/]/).pop().toLowerCase() === file.toLowerCase());
-    if (there && !confirm(`${file} is in the library already. Replace it?`)) return;
+    if (there && !await ask(`${file} is in the library already. Replace it?`, 'Replace')) return;
     try {
       const got = await getJSON('/api/library/import', { kind: 'sounding', name: file, text: raw() });
       await refreshLibraryLists();
@@ -249,7 +249,7 @@ const SndEdit = (() => {
         $('sndList').value = got.path;
         dirty = false; close(true);
       }
-    } catch (e) { alert('Save: ' + e.message); }
+    } catch (e) { notify('Save: ' + e.message); }
   }
 
   // ---------------------------------------------------------------- table

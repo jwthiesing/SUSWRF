@@ -424,7 +424,7 @@ def vortex_tables(env, vmax: float, rmw: float, r0: float, depth: float = 11000.
     (r (nr,), tangential wind (nz, nr), theta' (nz, nr)).  The pressure perturbation follows from
     cp theta_v d(pi')/dr = v^2 / r + f v (integrated inward from 1.5 r0, where it is zero), the warm core from
     hydrostatic balance on it: theta_v' = cp theta_v^2 / g d(pi')/dz."""
-    f = env.f if f is None else f
+    f = abs(env.f if f is None else f)            # (V is the cyclonic wind: apply_vortex turns it for the hemisphere)
     zh = np.asarray(env.z_h, dtype=np.float64)
     r = np.linspace(0.0, 1.5 * r0, 600)
     vr = vortex_profile(r, vmax, rmw, r0, f)

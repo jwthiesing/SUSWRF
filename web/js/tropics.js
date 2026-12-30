@@ -94,7 +94,7 @@ const Trop = (() => {
     if (!runActive() || !(S.run.settings.hurricane || {}).on) return;
     const a = nestAsk();
     try { await api('/api/run/cyclone/nest', { dx: a.nest_dx, km: a.nest_km }); }
-    catch (e) { alert('Hurricane nest: ' + e.message); }
+    catch (e) { notify('Hurricane nest: ' + e.message); }
   }
 
   const tropicalSpec = () => ({ tropical: { sst: num('tsSst', 24, 32, 29), rh_mid: num('tsRh', 20, 95, 70),
@@ -154,11 +154,11 @@ const Trop = (() => {
 
   async function sstUnderFirstLow(quiet) {
     const lows = S.setup.cyclones || [];
-    if (!lows.length) { if (quiet !== true) alert('Place a surface low first (Surface low, below).'); return; }
+    if (!lows.length) { if (quiet !== true) notify('Place a surface low first (Surface low, below).'); return; }
     const [lat, lon] = map.inv(lows[0].x / 1000, lows[0].y / 1000);
     const { header, data } = unpack(await fetchSst(lat, lon, 200, 40));
     const p = header.patches[0], c = data[p.offset + (p.ny >> 1) * p.nx + (p.nx >> 1)];
-    if (!c) { if (quiet !== true) alert('That surface low is over land.'); return; }
+    if (!c) { if (quiet !== true) notify('That surface low is over land.'); return; }
     const [scale, offset] = header.codec;
     $('tsSst').value = ((c - offset) / scale).toFixed(1);
   }
@@ -181,7 +181,7 @@ const Trop = (() => {
       S.rasterInfo = preview.raster;
       map.setRaster({ patches: preview.raster.patches, smooth: true });
       drawLegend(Colors.DEFAULT_PALETTES.sst, 'sst');
-    } catch (e) { alert('SST map: ' + e.message); }
+    } catch (e) { notify('SST map: ' + e.message); }
     map.redraw();
   }
   // drawFrame's hook: true while the preview owns the map
@@ -202,7 +202,7 @@ const Trop = (() => {
     const low = { x: x * 1000, y: y * 1000, vmax_kt: num('lowVmax', 10, 120, 30), rmw_km: num('lowRmw', 15, 250, 90),
       r0_km: num('lowR0', 100, 1400, 500) };
     if (runActive()) {
-      if (!(S.run.settings.hurricane || {}).on) { alert('This run is not in hurricane mode: surface lows go in a run launched with it on.'); return; }
+      if (!(S.run.settings.hurricane || {}).on) { notify('This run is not in hurricane mode: surface lows go in a run launched with it on.'); return; }
       await api('/api/run/cyclone', low);
     } else {
       if (!$('hurOn').checked) $('hurOn').checked = true;

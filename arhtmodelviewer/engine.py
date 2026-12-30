@@ -26,6 +26,7 @@ import dataclasses
 import logging
 import math
 import time
+import traceback
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -657,7 +658,6 @@ class Engine:
         import cupy as cp
         from gpuwm.core.diagnostics import update_diagnostics
         from .patch import Patch, Rect, _carried_arrays, _horizontal_kind, driver_lookup, release_freed
-        from . import nest as nestmod
         g = self.env.grid
         if factor not in (2, -2):
             raise ValueError("regrid: 2 (coarser) or -2 (finer)")
@@ -669,6 +669,21 @@ class Engine:
         new_grid = dataclasses.replace(g, dx=new_dx, dt=g.dt * (2.0 if factor == 2 else 0.5),
                                        sound=4 if new_dx >= 1000.0 else 6,
                                        diff6=0.12 if new_dx >= 2000.0 else 0.0)
+
+        def on_new(r: Rect) -> Rect:                 # the cells of the new grid patch rect ``r`` covers
+            if factor == 2:
+                q = Rect(r.i0 // 2, r.j0 // 2, -(-r.i1 // 2) - r.i0 // 2, -(-r.j1 // 2) - r.j0 // 2)
+            else:
+                q = Rect(2 * r.i0, 2 * r.j0, 2 * r.nx, 2 * r.ny)
+            return q.snapped(self.opt.block, 2 * self.opt.block)
+
+        # room for the new patches beside the old ones, once the nests are off -- asked before anything is taken off
+        need = sum(self._bytes_for(on_new(p.rect)) for p in self.patches)
+        free = _gpu_free_bytes()                     # (0: the device does not say)
+        room = free + sum(p.rect.cells * len(p.env.z_h) for p in self.nest_patches()) * self.nest_cell_bytes()
+        if free > 0 and need > room:
+            raise ValueError(f"no GPU memory for a {new_dx:g} m grid: it needs {need / 2**30:.1f} GB beside the run's and "
+                             f"{room / 2**30:.1f} GB is free; the run keeps its {g.dx:g} m grid")
         # the zooms and the run's own nests first: their levels are built on the old grid
         kept = [(z.id, z.x, z.y, z.detail, bool(z.core is not None), z.size_km, getattr(z, "max_detail", None),
                  getattr(z, "box_max", z.size_km), getattr(z, "pinned", False), getattr(z, "out", 2.0),
@@ -705,27 +720,31 @@ class Engine:
         old_grid, old_dt = g, self.dt
         old = list(self.patches)
         built = []
+        np_ = None
         try:
             self.env.grid = new_grid
             for p in old:
-                r = p.rect
-                if factor == 2:
-                    rect = Rect(r.i0 // 2, r.j0 // 2, -(-r.i1 // 2) - r.i0 // 2, -(-r.j1 // 2) - r.j0 // 2)
-                else:
-                    rect = Rect(2 * r.i0, 2 * r.j0, 2 * r.nx, 2 * r.ny)
-                rect = rect.snapped(self.opt.block, 2 * self.opt.block)
-                np_ = Patch(self.env, rect, new_grid.dt)
+                np_ = Patch(self.env, on_new(p.rect), new_grid.dt)
                 _regrid_state(p, np_, factor, old_grid.dx)
                 np_.state.elapsed_seconds = p.state.elapsed_seconds
                 update_diagnostics(np_.state)
                 for k in ("created_at", "quiet_seconds", "storm_center", "storm_velocity", "moved_at"):
                     setattr(np_, k, getattr(p, k))
                 built.append(np_)
-        except Exception:
+        except Exception as exc:
             self.env.grid = old_grid
-            for q in built:
+            for q in built + ([np_] if np_ is not None else []):
                 q.state = None
+            traceback.clear_frames(exc.__traceback__)    # (a patch half built is still held by the frames it failed in)
             release_freed()
+            # the run goes on with its old patches: their nests and zooms back on them, the zooms under their old ids
+            try:
+                ids = self._nests_back(run_nests, refine_keep, kept, zoom_seeds)
+                back = {new: old_id for old_id, new in ids.items()}
+                for z in self.zooms:
+                    z.id = back.get(z.id, z.id)
+            except Exception as again:            # noqa: BLE001 - what stopped the regrid is the error to report
+                self.note("nest", f"the nests could not all be put back after the regrid failed: {again}")
             raise
         for p in old:
             p.state = None
@@ -744,6 +763,16 @@ class Engine:
             self._make_reference()                # the reference column on the new grid
         except Exception as exc:                  # noqa: BLE001 - it is rebuilt by its own path otherwise
             self.note("patch", f"reference column not rebuilt: {exc}")
+        ids = self._nests_back(run_nests, refine_keep, kept, zoom_seeds)
+        self.note("patch", f"the run's grid {'coarsened' if factor == 2 else 'refined'}: {old_grid.dx:g} m -> {new_dx:g} m "
+                           f"(dt {old_dt:g} -> {self.dt:g} s, {len(built)} patch{'es' if len(built) != 1 else ''}, the same "
+                           f"{new_grid.nz} levels){'; ' + str(len(ids)) + ' zoom(s) back on, seeded from what they had resolved' if kept and zoom_seeds else ('; ' + str(len(ids)) + ' zoom(s) back on' if kept else '')}")
+        return {"dx": new_dx, "zooms": ids}
+
+    def _nests_back(self, run_nests: bool, refine_keep: list, kept: list, zoom_seeds: list) -> dict:
+        """The refinement nests and tornado zooms regrid took off, on the run's grid as it is now (the new one, or the
+        old one when the regrid failed), seeded from what they had resolved.  Returns {old zoom id: new id}."""
+        from . import nest as nestmod
         if run_nests and self.opt.refine_ratio:
             self.nests = nestmod.Nests(self, self.opt.refine_ratio, self.opt.refine_km, self.opt.refine_max)
             if self.opt.refine_inner_ratio and self.opt.refine_inner_ratio >= 2:
@@ -777,10 +806,7 @@ class Engine:
                 ids[zid] = z.id
             except ValueError as exc:
                 self.note("nest", f"tornado zoom #{zid} not put back after the regrid: {exc}")
-        self.note("patch", f"the run's grid {'coarsened' if factor == 2 else 'refined'}: {old_grid.dx:g} m -> {new_dx:g} m "
-                           f"(dt {old_dt:g} -> {self.dt:g} s, {len(built)} patch{'es' if len(built) != 1 else ''}, the same "
-                           f"{new_grid.nz} levels){'; ' + str(len(ids)) + ' zoom(s) back on, seeded from what they had resolved' if kept and zoom_seeds else ('; ' + str(len(ids)) + ' zoom(s) back on' if kept else '')}")
-        return {"dx": new_dx, "zooms": ids}
+        return ids
 
     @property
     def tornado(self):
@@ -3085,7 +3111,8 @@ class Engine:
     def _save_checkpoint(self) -> None:
         snap = [(p.id, HostCopy(p), {k: getattr(p, k) for k in self._PATCH_BOOKKEEPING},
                  list(getattr(p, "updraft_track", []))) for p in self.patches]
-        applied = {s.id: s.applied for s in self.starts}
+        # (a start still waiting for GPU memory has no patch in this checkpoint: left out, like one placed after it)
+        applied = {s.id: s.applied for s in self.starts if not s.waiting}
         self._checkpoint = (self.t, self.nstep, snap, applied)
         if getattr(self.env, "ls_dth", None) is not None:      # the lifted / followed environment goes back too
             self._ls_checkpoint = (self.env.ls_dth.copy(), self.env.ls_dqv.copy(),
@@ -3123,14 +3150,33 @@ class Engine:
         self.t, self.nstep = t, nstep
         if self.nests:
             self.nests.clear("rolled back with the run")
-        for s in self.starts:
-            s.applied = applied.get(s.id, s.applied)
+        self._timers_to(t)
+        for z in self.zooms:
+            z.rolled_back(t)
         for tr in self.tracks.live:                  # the updraft tracks go back with the model
             tr.pts = [p for p in tr.pts if p[0] <= t]
         self.tracks.live = [tr for tr in self.tracks.live if tr.pts]
         if self._ref is not None:
             self._make_reference()
+        for s in list(self.starts):
+            if s.id in applied:
+                s.applied = applied[s.id]
+                continue
+            s.applied = False                    # placed (or given its patch) since: its patch went with the rest
+            if not s.waiting and not self._ensure_covered(s):
+                self.note("start", f"storm start #{s.id} could not be put back after the rollback")
+                self.starts.remove(s)
         return True
+
+    def _timers_to(self, t: float) -> None:
+        """What the engine does every so often is due again from model time ``t``, after a rollback: left at the times
+        of the discarded run, nothing re-fitted the patches or placed a nest until the clock got back there."""
+        from .nest import iter_levels
+        self._next_manage = min(self._next_manage, t)
+        self._next_follow = min(self._next_follow, t)
+        self._next_follow_ref = t + FOLLOW_REF_EVERY       # (the reference column starts again)
+        for lvl in iter_levels(self.nests):
+            lvl._next_place = min(lvl._next_place, t)
 
     # ------------------------------------------------------ persistence
     def _find_cores(self) -> None:

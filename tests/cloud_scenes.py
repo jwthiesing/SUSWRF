@@ -26,6 +26,7 @@ MULTI = snap('4.4', '20261219-184741', 5283, [82000, 67000])       # 1 km, sever
 NEST = snap('4.4', '20261219-190835', 3306, [26293, 36681])        # 1000 / 167 / 56 / 28 m, strong vortex, base ~400 m
 GROUND = snap('4.7', '20261221-004141', 9037, [143382, 96766])     # 1000 / 333 / 111 / 56 m, condensed to the ground
 ROT = snap('4.4', '20261219-193414', 5946, [23214, 114515])        # 1000 / 333 / 111 / 37 m
+DUSK = dict(density=1, rain=4, detail=1, relief=.35, haze=600, contrast=1.55, bounce=2.8, nestStep=1)
 DAY, LOW, SET = (235, 38), (262, 9), (268, 2)
 
 def polar(az, d):
@@ -79,6 +80,19 @@ S = {
   night_base=still(NEST, 150, 5200, 900, sun=(300, -20), moon=(150, 40, .9), wind=60),
   night_flash=dict(still(SUPER, 150, 27e3, 5500, sun=(300, -20)), flash=[48, 0, 0, 7000, 30], shots=[46, 47, 48, 49, 50, 51]),
   day_bolt=dict(still(NEST, 150, 9000, 1300), flash=[48, 2500, 5000, 2500, 30], bolt=[2500, 5000, 1100], shots=[46, 47, 48, 49, 50, 51])),
+ 'dusk': dict(                                                      # a low and a set sun, with a player's settings from bug reports
+  dusk_away=still(SUPER, 160, 7e3, 3500, sun=(155, -3), view=DUSK),        # the sun behind the eye, under the base
+  dusk_toward=still(SUPER, 335, 14e3, 3500, sun=(155, -3), view=DUSK),     # looking at where it set
+  dusk_side=still(SUPER, 65, 27e3, 5500, sun=(155, -3), view=DUSK),
+  low3_toward=still(SUPER, 335, 27e3, 4500, sun=(155, 3), view=DUSK),
+  low3_away=still(SUPER, 155, 27e3, 4500, sun=(155, 3), view=DUSK),
+  low8_side=still(SUPER, 65, 27e3, 5500, sun=(155, 8), view=DUSK),
+  sky3=still(SUPER, 0, 44e3, 16e3, at=(38e3, 0), sun=(0, -3), view=DUSK),   # mostly clear sky, away from the storm
+  sky2=still(SUPER, 0, 44e3, 16e3, at=(38e3, 0), sun=(0, 2), view=DUSK),
+  sky6=still(SUPER, 0, 44e3, 16e3, at=(38e3, 0), sun=(0, -6), view=DUSK),
+  near_face=still(SUPER, 155, 9e3, 4500, sun=(155, 6), view=DUSK),         # a sunlit face close by: grain shows most here
+  near_edge=still(SUPER, 200, 10e3, 4500, sun=(120, 8), view=DUSK),
+  noon_base=still(SUPER, 160, 7e3, 3500, view=DUSK)),
  'motion': dict(                                                    # consecutive frames; the recording has the model's wind
   replay1=moving([rec(4200 + i) for i in range(4)], 60, 150, 11e3, 1800, shots=run12(116)),
   replay8=moving([rec(4200 + 8 * i) for i in range(4)], 60, 150, 11e3, 1800, shots=run12(116)),
@@ -96,6 +110,7 @@ S = {
   td_storm=still(td(2700), 150, 26e3, 5500),
   td_wedge=still(td(2700), 115, 2300, 500, wind=95)),
 }
+for v in S['dusk'].values(): v.update(frames=16, shots=[14, 15])     # (stills with temporal clouds off: settled at once)
 BENCH = ['supercell', 'hp', 'base_up', 'anvil_under', 'wallcloud', 'partial', 'rain_core', 'night_flash', 'drive', 'spin']
 BENCH_SMALL = ['supercell', 'base_up', 'wallcloud', 'partial', 'spin']
 ALL = {k: v for g in S.values() for k, v in g.items()}

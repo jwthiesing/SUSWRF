@@ -138,25 +138,17 @@ def updraft_helicity(patch):
     return cp.maximum((wm * zeta * dz).sum(axis=0), 0.0)
 
 
-PPRIME_SMOOTH_M = 30000.0       # over terrain: the scale of the terrain-following background that is taken out
-
-
 def pressure_perturbation(patch):
-    """Lowest-level pressure perturbation (hPa), (ny, nx), on the GPU.
-
-    On flat ground it is the model's own p' = p - pb: the full pressure less the base state's at that level.
-    Over terrain the base pressure differs column to column with the ground's height, so the background is
-    a wide (~30 km) running mean of the lowest-level pressure instead; mesolows, cold-pool highs and the
-    tornado's own pressure drop are all narrower than that and stay in."""
+    """Lowest-level pressure perturbation (hPa), (ny, nx), on the GPU: the model's own p' = p - pb, the full pressure
+    less the base state's at that level.  Over terrain the base state has its own pressure in every column, for the
+    ground's height there (a running mean of the pressure in its place showed every hill as a deep low)."""
     import cupy as cp
     env, st = patch.env, patch.state
     p0 = st.p[0].astype(cp.float32)
     if getattr(env, "terrain", None) is None:
         pb0 = float(np.asarray(env.base.pb, dtype=np.float64).reshape(-1)[0])
         return (p0 - pb0) * 0.01
-    import cupyx.scipy.ndimage as cnd
-    w = max(3, int(round(PPRIME_SMOOTH_M / env.grid.dx)) | 1)
-    return (p0 - cnd.uniform_filter(p0, w, mode="nearest")) * 0.01
+    return (p0 - st.pb[0].astype(cp.float32)) * 0.01
 
 
 def low_wind(patch):

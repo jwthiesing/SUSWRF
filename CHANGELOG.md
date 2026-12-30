@@ -1,3 +1,97 @@
+# 3.5.4.8 | Cleaner clouds and real sunsets
+
+### Runs
+
+- "Follows the storms" now works from the start of a run with a physics package or with terrain on. The domain used to move at the Bunkers speed instead.
+- You can now choose the grid motion with a physics package that has surface physics. It moves the domain.
+
+### Main page
+
+- The map and speed menus open with the same animation as the Layers menu.
+- Menus you can't use right now are dimmed.
+
+### Chase mode
+
+- Clouds have far less grain. With temporal clouds on, close cloud edges came out clean in the test views. With them off, a faint trace is left.
+- Clouds no longer turn white when the sun is low or has just set. Sunlight dims and reddens near the horizon, and cloud tops stay lit after the bases go dark.
+- After sunset the sky goes from orange through pink to purple. It used to go straight to black.
+- The sun sets fully. It used to stop 2 degrees above the horizon.
+- The ground gets darker at dusk. It used to stay lit as if by day.
+- Some bridges had walls and a roof over the road. They are gone.
+- Long bridges no longer have a step in the road where two pieces of the map meet.
+
+### Known limits
+
+- Clouds take more graphics card time, most of all right beside a cloud edge. On an RTX 4070 Ti at 2560x1440 with temporal clouds on, it was about 0.5 to 2.5 ms more a frame.
+- Right under a storm after sunset it is very dark.
+- The clouds were tested on one PC, with the test drive storm and with still views of recorded storms. They were not tested in a full chase of a recorded run or with several players.
+- "Follows the storms" was tested in runs of 20 to 25 model minutes, not in long ones.
+- Bridges longer than about 2 km can still rise and dip gently. Outside the US, a long bridge in a dense city can still have a small step.
+
+# 3.5.4.7 | Fourteen bug fixes
+
+### Runs
+
+- When a run goes back to its last checkpoint after a problem, the storms you placed since then come back. Nests and tornado zooms return at once. They used to stay away for up to 10 model minutes.
+- If the graphics card has no room to change the run's grid, the run keeps its nests and tornado zooms.
+- HRRR hours the run no longer needs are dropped from memory. A 48 hour run could hold about 5.6 GB of them.
+- Hurricanes south of the equator start with the same balanced wind as northern ones.
+
+### Soundings, warnings and maps
+
+- Text soundings from the University of Wyoming load again.
+- Two rotating storms close together no longer cancel each other's tornado warnings every minute.
+- With terrain on, hills no longer show as deep low pressure.
+
+### Main page
+
+- Loading a setup while a run is stopping keeps the setup's OutbreakLab settings.
+- Surface heating is no longer added twice to a sounding you changed in the editor.
+
+### Chase mode
+
+- One failed status check no longer swaps your storm for the test storm and sets your score to 0.
+- A second run started soon after the first gets its building damage.
+- If the elevation or the photo of a piece of the map fails to load, it is asked for again. It used to stay at sea level, or flat-coloured with no trees.
+
+### Known limits
+
+- The checkpoint and grid fixes were tested in one short run on one PC. The other fixes were tested with small checks, not in a full storm run or a drive in chase mode.
+
+# 3.5.4.6 | No more freeze at the start of chase mode
+
+### Chase mode
+
+- Chase mode no longer freezes for about 2 seconds just after you press Go. In the test drive, the longest pause at the start went from about 2.07 seconds to 0.08.
+- The clouds look the same. The map of empty sky that the fix touches matched the old one exactly in 61 comparisons.
+
+### Known limits
+
+- The fix was tested in Edge on one PC, with the test drive storm. It has not been tested on other graphics cards or with a real run.
+
+# 3.5.4.5 | Smoother menus and windows
+
+### Main page
+
+- Menus and drop-down lists open smoothly from their button. The lists now match the light and dark themes.
+- Sections in the setup panel slide open and shut. Click again partway and they turn round.
+- Large windows, such as the sounding editor, grow out of the button you clicked.
+- The tornado zoom panel slides in from the side.
+- Questions and messages are now part of the page. They used to be the browser's own boxes. Each button says what it does, such as Stop run or Delete patch.
+- Short messages close by themselves after a few seconds. Long ones stay until you close them.
+- Tooltips, check boxes, sliders and the update note have a new look, and switching between light and dark fades.
+- If Windows is set to show no animations, the page does not animate either.
+
+### Phone remote
+
+- The phone remote now looks like the main page.
+
+### Known limits
+
+- The new lists need Chrome or Edge 135 or later. Other browsers show their own lists.
+- The phone remote still asks with the phone's own box when you stop a run.
+- The new look was tested in Edge with saved data. It has not been tested during a real run, in Firefox or on a phone.
+
 # 3.5.4.4 | Faster tornado zooms
 
 ### Runs

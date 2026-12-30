@@ -449,7 +449,7 @@ const Chase = (() => {
     if (vs.sunMode === 'manual' || !k.real) { az = vs.sunAz * Math.PI / 180; el = vs.sunH * Math.PI / 180; }
     else {
       const s = sunAt(k.ms, k.lat, k.lon);
-      az = s.az; el = Math.max(s.el, 0.035);
+      az = s.az; el = Math.max(s.el, -0.16);     // (down to the end of twilight, dayK 0: held 2 degrees up, a set sun went on lighting the clouds)
     }
     return [Math.sin(az) * Math.cos(el), Math.cos(az) * Math.cos(el), Math.sin(el)];
   }
@@ -465,8 +465,8 @@ const Chase = (() => {
       if (Net.local && vis) hdr['X-Chase-Open'] = '1';
       if (policy()?.fixed && vis) hdr['X-Chase-Host-Page'] = '1';
       st.run = await getJSON('/api/state', Object.keys(hdr).length ? hdr : undefined);
-    } catch (e) { st.run = null; }
-    if (st.run) priority.update(st.run, performance.now());
+      priority.update(st.run, performance.now());
+    } catch (e) { /* no answer this time: the run as last heard of (it was dropped, its warnings and tracks too, until the next) */ }
     // 3.4.8: a new run, a restarted one or a test drive taking over (or ending): the temporal clouds start afresh
     const rid = st.run ? st.run.run_id : null;
     if (rid && st.runSeen && rid !== st.runSeen) camCut(st.run.testdrive ? 'test drive' : 'new run');

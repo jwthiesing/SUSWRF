@@ -42,7 +42,7 @@ if(me!==null){                                            // ---- a variant
     const g0=ground(e[0],e[1]); e[2]+=g0; t[2]+=ground(t[0],t[1]);
     if(S.pan){const a=S.pan*Math.sin(2*Math.PI*n/S.frames), x=t[0]-e[0], y=t[1]-e[1];t[0]=e[0]+x*Math.cos(a)-y*Math.sin(a);t[1]=e[1]+x*Math.sin(a)+y*Math.cos(a);}
     let fov=S.fov||1.1; if(S.zoom) fov+=(S.zoom-fov)*(.5-.5*Math.cos(Math.PI*n/S.frames));
-    const w=Render.motion().shown, v={eye:e,target:t,up:[0,0,1],fov,scale:1,dynRes:false,frameBudget:16.67,gfx:true,sun:dir(az,Math.max(el,2)),density:1,rain:1,detail:.7,relief:.6,
+    const w=Render.motion().shown, v={eye:e,target:t,up:[0,0,1],fov,scale:1,dynRes:false,frameBudget:16.67,gfx:true,sun:dir(az,S.view?el:Math.max(el,2)),density:1,rain:1,detail:.7,relief:.6,
       haze:180,base:'plain',wet:0,contrast:1.3,stormTint:1,bounce:1,quality:1,blend:.3,trees:false,loadLevel:0,nestStep:2,tdust:S.wind?.35:0,seed:Math.floor(n)%64,debrisDt:0,
       vortices:S.wind?[{id:1,x:0,y:0,wind:S.wind}]:[],camCut:{n:cut,reason:'scene'},temporal:V.temporal};
     if(el<5){const m=S.moon;v.night={dayK,expo:1+7*(1-dayK)**2,moonDir:m?dir(m[0],m[1]):[0,0,-1],moonK:m?m[2]:0,lampK:sm(.75,.3,dayK)};}
@@ -52,6 +52,7 @@ if(me!==null){                                            // ---- a variant
       if(S.bolt&&b){const [bx,by,bz]=S.bolt,q=[];for(let i=0;i<=16;i++)q.push([bx+90*Math.sin(i*2.7),by+90*Math.sin(i*1.9+1),bz*(1-i/16)]);v.bolts=[{pts:q,I:b,w:Math.max(.8,d*1.1)}];}
     }
     if(S.rain) v.precip={n:9000*S.rain,snow:0,hail:0,cube:24,minD:.4,wind:[12,6],camV:[0,0,0],col:[.55,.6,.66]};
+    if(S.view) Object.assign(v,S.view);
     if(V.view) Object.assign(v,V.view);
     const c0=wall(); Render.frame(v,[]); const c=wall()-c0;
     if(gl.isContextLost()) throw Error('context lost');

@@ -1203,7 +1203,7 @@ const Vol = (() => {
   // the tornado zoom in 3-D: the cloud from close by at its true height, following the zoom's box
   function openTornado() {
     const tz = S.run && S.run.tornado;
-    if (!tz || !tz.box) { alert('The tornado zoom is still being placed: try again in a few seconds.'); return; }
+    if (!tz || !tz.box) { notify('The tornado zoom is still being placed: try again in a few seconds.'); return; }
     tor = true; paths = null;
     if ($('volField').value === 'dbz') $('volField').value = 'pp';
     $('volMode').value = 'cloud'; $('volMode').dispatchEvent(new Event('change'));

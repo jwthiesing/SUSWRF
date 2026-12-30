@@ -8,7 +8,7 @@
 // Page errors keep the script, the line and those words that are in WORDS; any other word (it could be a name or a
 // folder) becomes "…" and any number "#".
 const BugReport = (() => {
-  const VERSION = '3.5.4.4';                        // (tests/bugreport.cjs: the same as CHANGELOG.md's first line)
+  const VERSION = '3.5.4.8';                        // (tests/bugreport.cjs: the same as CHANGELOG.md's first line)
   const KEEP = 20, PNG_MAX = 6e6;                   // errors kept; bytes of picture above which it is a JPEG
   const WORDS = new Set((`a an and are argument arguments array as assignment at attribute audio be bigint bind bloom boolean buffer bytes call called
     cannot canvas car cars chase clear cloud clouds code compile compiled complete connection const context convert could create data debris decal declaration

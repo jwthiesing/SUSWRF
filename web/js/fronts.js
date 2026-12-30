@@ -195,7 +195,7 @@ const Fronts = (() => {
     try {
       if (running()) await api('/api/run/low', { ...lowCfg(), ...f });
       else S.setup.low = { ...lowCfg(), ...f };
-    } catch (e) { alert('Surface low: ' + e.message); }
+    } catch (e) { notify('Surface low: ' + e.message); }
     render(); map.redraw();
   }
 
@@ -270,7 +270,7 @@ const Fronts = (() => {
         bs.push(b);
         joinSetup();
       }
-    } catch (e) { alert('Occluded front: ' + e.message); }
+    } catch (e) { notify('Occluded front: ' + e.message); }
     render(); map.redraw();
   }
 
@@ -324,7 +324,7 @@ const Fronts = (() => {
         list().push(b);
         joinSetup();
       }
-    } catch (e) { alert('Boundary: ' + e.message); }
+    } catch (e) { notify('Boundary: ' + e.message); }
     render(); map.redraw();
   }
 
@@ -370,7 +370,7 @@ const Fronts = (() => {
         else list().splice(key, 1);
         if (editing && editing.key === key) endEdit();
       }
-    } catch (err) { alert('Boundary: ' + err.message); }
+    } catch (err) { notify('Boundary: ' + err.message); }
     render(); map.redraw();
   }
 
@@ -384,7 +384,7 @@ const Fronts = (() => {
         const b = list()[editing.key];
         if (b) { Object.assign(b, f); if (b.kind !== editing.kind) b.side = defaultSide(b); }
       }
-    } catch (e) { alert('Boundary: ' + e.message); }
+    } catch (e) { notify('Boundary: ' + e.message); }
     endEdit(); render(); map.redraw();
   }
 

@@ -233,7 +233,7 @@ class ChaseDayWorld(HrrrWorld):
         with self._hlock:
             self._hours[fh] = d
             while len(self._hours) > self.KEEP_HOURS:
-                old = min(self._hours, key=lambda k: abs(k - fh) * 1000 - k)
+                old = max(self._hours, key=lambda k: (abs(k - fh), -k))
                 if old == fh:
                     break
                 del self._hours[old]

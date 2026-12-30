@@ -251,7 +251,7 @@ def buildings(proj, box_km) -> dict:
 # each building's peak gust into its degree of damage (the EF scale's, by the kind of building).
 DMG_MIN = 26.0                   # m/s: the weakest gust that does visible damage (EF0's lower end ~29 m/s)
 DMG_FINE, DMG_COARSE, DMG_FINE_DX = 25.0, 250.0, 150.0
-_DMG = {"run": None, "t": -1.0, "fine": {}, "coarse": {}, "ver": 0, "thread": None, "asked": 0.0}
+_DMG = {"run": None, "t": -1.0, "fine": {}, "coarse": {}, "ver": 0, "thread": None, "sim": None, "asked": 0.0}
 _DMG_LOCK = threading.Lock()
 
 
@@ -317,7 +317,7 @@ def _damage_merge(samples) -> None:
 def _damage_loop(sim) -> None:
     while _DMG["thread"] is threading.current_thread():
         if time.time() - _DMG["asked"] > 120:                  # nobody chasing: stop until asked again
-            _DMG["thread"] = None
+            _DMG["thread"] = _DMG["sim"] = None
             return
         try:
             tape = getattr(sim, "tape", None)
@@ -329,7 +329,8 @@ def _damage_loop(sim) -> None:
             else:
                 with sim.lock:
                     samples = _damage_scan(sim)
-                _damage_merge(samples)
+                if _DMG["thread"] is threading.current_thread():       # (not into the maps of a run begun meanwhile)
+                    _damage_merge(samples)
         except Exception:
             pass
         time.sleep(1.0)
@@ -341,7 +342,8 @@ def damage(sim, box_km, since: int = -1) -> dict:
     ``since`` (all with -1); "reset": true when a new run or a rollback started the maps again."""
     _DMG["asked"] = time.time()
     th = _DMG["thread"]
-    if th is None or not th.is_alive():
+    if th is None or not th.is_alive() or _DMG["sim"] is not sim:      # (the last run's looks at that run only: it ends)
+        _DMG["sim"] = sim
         th = threading.Thread(target=_damage_loop, args=(sim,), name="chase-damage", daemon=True)
         _DMG["thread"] = th
         th.start()

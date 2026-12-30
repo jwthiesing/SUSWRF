@@ -44,7 +44,7 @@ const LoopMaker = (() => {
 
   async function open(runId) {
     build();
-    $('lmOverlay').classList.remove('hidden');
+    openModal($('lmOverlay'));
     $('lmMsg').textContent = 'Reading the run’s radars…';
     try {
       const r = await fetch('/api/loop/sources' + (runId ? '?run=' + encodeURIComponent(runId) : ''));

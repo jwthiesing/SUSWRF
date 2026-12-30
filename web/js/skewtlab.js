@@ -51,8 +51,8 @@ const SkewTLabView = (() => {
   }
 
   async function open() {
-    if (!S.snd) { alert('Load a sounding first.'); return; }
-    el('stlOverlay').classList.remove('hidden');
+    if (!S.snd) { notify('Load a sounding first.'); return; }
+    openModal(el('stlOverlay'));
     isOpen = true;
     el('stlUse').disabled = true;
     say('Loading the sounding…');
@@ -87,9 +87,9 @@ const SkewTLabView = (() => {
 
   const edited = () => { const w = lab(); return !!w && !!startText && w.SkewTLab.exportText() !== startText; };
 
-  function close(force) {
+  async function close(force) {
     if (!isOpen) return;
-    if (!force && edited() && !confirm('Close Skew-T Lab and lose your changes to the sounding?')) return;
+    if (!force && edited() && !await ask('Close Skew-T Lab and lose your changes to the sounding?', 'Close and lose them')) return;
     isOpen = false;
     el('stlOverlay').classList.add('hidden');
   }
@@ -115,7 +115,7 @@ const SkewTLabView = (() => {
     el('stlClose').onclick = () => close(false);
     el('stlCancel').onclick = () => close(false);
     el('stlUse').onclick = use;
-    el('stlReload').onclick = () => { if (!edited() || confirm('Discard your changes and load the setup\'s sounding again?')) open(); };
+    el('stlReload').onclick = async () => { if (!edited() || await ask('Discard your changes and load the setup\'s sounding again?', 'Discard and reload')) open(); };
     el('stlOverlay').addEventListener('mousedown', e => { if (e.target === el('stlOverlay')) close(false); });
     // while it is open the map's keys (Space, arrows) are off; Esc closes it
     document.addEventListener('keydown', e => {
