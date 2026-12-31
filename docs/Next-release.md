@@ -29,6 +29,10 @@
 - With Temporal clouds off, storms no longer show stray white specks at cloud edges.
 - Pressing **G** (or the key you bound to Go somewhere) again now closes the big map without moving you.
 
+### Sample soundings
+
+- The May 3, 1999 sounding (the default) and "ARHT violent long-track tornado day" had heights 357 m too high, with air from underground at the bottom. They are corrected, so the default storm is weaker than before, and the sea-level pressure warning is gone.
+
 ### Soundings from the internet
 
 - In the Atmosphere tab, **Weather balloon or forecast (internet)** gets a real sounding by station and time: balloons from past decades, or an HRRR, RAP, GFS, RRFS or NAM forecast from the newest run or a past one (about three months back; the HRRR to 2014). It lists the stations each one has, and **Show stations on the map** marks them so you can click one. It is kept in the library under Imported.
