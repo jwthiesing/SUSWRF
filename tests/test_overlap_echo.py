@@ -39,6 +39,14 @@ def hole(g, ratio=2):
 
 
 class Radar(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from arhtmodelviewer.cpu.kernels import CompileError
+        try:
+            cls().sweep([grid(1, -60e3, -60e3, 120, 1000.0)])
+        except CompileError as exc:
+            raise unittest.SkipTest(f"no compiler for the CPU backend ({exc})")
+
     def sweep(self, patches, nests=()):
         with mock.patch.object(rd, "PatchRadarFields", field):
             fields = rd.build_fields(patches, N(), nests=nests, holes=[hole(n) for n in nests])
