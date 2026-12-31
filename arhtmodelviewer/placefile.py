@@ -1,5 +1,5 @@
 """GR2Analyst / Supercell-Wx placefiles of a run's run-max swaths: storm tracks (2-5 km updraft
-helicity) and wind swaths, the page's ``uhtrack`` and ``windtrack``.
+helicity), wind swaths and vorticity swaths, the page's ``uhtrack``, ``windtrack`` and ``vorttrack``.
 
 The swath is one PNG on the viewer's map grid (Lambert), drawn by the placefile's Image statement
 as a mesh of triangles whose corners carry their latitude and longitude, so the picture follows the
@@ -17,9 +17,9 @@ import zlib
 
 import numpy as np
 
-from .products import CODECS, TRACK_TILE
+from .products import ASINH, CODECS
 
-# the page's palettes (web/js/colors.js: uh, wspd), linear between stops, transparent below the first
+# the page's palettes (web/js/colors.js: uh, wspd, vortmax), linear between stops, transparent below the first
 STOPS = {
     "uhtrack": [(0, (0, 0, 0, 0)), (25, (90, 90, 120, 140)), (75, (60, 150, 230, 255)), (150, (60, 220, 90, 255)),
                 (300, (245, 230, 40, 255)), (500, (245, 130, 30, 255)), (800, (230, 30, 30, 255)),
@@ -27,11 +27,16 @@ STOPS = {
     "windtrack": [(0, (20, 20, 40, 0)), (5, (50, 70, 120, 160)), (10, (40, 140, 210, 255)), (15, (50, 200, 120, 255)),
                   (20, (240, 230, 40, 255)), (25, (245, 150, 30, 255)), (32, (230, 30, 30, 255)),
                   (40, (250, 100, 240, 255)), (55, (255, 255, 255, 255))],
+    "vorttrack": [(0.002, (240, 200, 160, 0)), (0.005, (240, 190, 90, 170)), (0.01, (245, 150, 60, 255)), (0.03, (230, 30, 30, 255)),
+                  (0.1, (255, 120, 255, 255)), (0.3, (255, 255, 255, 255)), (1.0, (110, 255, 255, 255))],
 }
-TITLES = {"uhtrack": "run-max 2-5 km updraft helicity (m2/s2)", "windtrack": "run-max lowest-level wind (m/s)"}
+TITLES = {"uhtrack": "run-max 2-5 km updraft helicity (m2/s2)", "windtrack": "run-max lowest-level wind (m/s)",
+          "vorttrack": "run-max lowest-level cyclonic vorticity (1/s)"}
+NAMES = {"uhtrack": "storm tracks (run-max UH)", "windtrack": "wind swaths (run-max)",
+         "vorttrack": "vorticity swaths (run-max)"}
 # transparent below: over the radar, the faint low end (on the page the patches' ambient wind, weak
 # UH under every updraft) would only veil the echo
-VISIBLE = {"uhtrack": 25.0, "windtrack": 15.0}
+VISIBLE = {"uhtrack": 25.0, "windtrack": 15.0, "vorttrack": 0.005}
 MAX_SIDE = 4096               # px: a larger swath is max-pooled down (viewers' texture limit)
 MESH_KM = 20.0                # km between the mesh's corners (the projections differ by far less inside one)
 
@@ -41,9 +46,12 @@ def lut(name: str) -> np.ndarray:
     scale, offset, _, _ = CODECS[name]
     vals = (np.arange(256) - offset) / scale
     v = np.array([s[0] for s in STOPS[name]], float)
+    low = max(v[0], VISIBLE[name])
+    if name in ASINH:                              # evenly in the codes' own scale, as the page draws it
+        v, low = np.arcsinh(v / ASINH[name]), math.asinh(low / ASINH[name])
     c = np.array([s[1] for s in STOPS[name]], float)
     out = np.stack([np.interp(vals, v, c[:, k]) for k in range(4)], axis=1)
-    out[vals < max(v[0], VISIBLE[name])] = 0.0
+    out[vals < low] = 0.0
     out[0] = 0.0
     return np.rint(out).astype(np.uint8)
 
@@ -51,7 +59,8 @@ def lut(name: str) -> np.ndarray:
 def first_code(name: str) -> int:
     """The lowest code drawn (VISIBLE)."""
     scale, offset, _, _ = CODECS[name]
-    return int(math.ceil(VISIBLE[name] * scale + offset))
+    v = VISIBLE[name]
+    return int(math.ceil((math.asinh(v / ASINH[name]) if name in ASINH else v) * scale + offset))
 
 
 def png(rgba: np.ndarray) -> bytes:
@@ -67,43 +76,45 @@ def png(rgba: np.ndarray) -> bytes:
             + chunk(b"IDAT", zlib.compress(raw.tobytes(), 6)) + chunk(b"IEND", b""))
 
 
-def mosaic(store, name: str, dx: float, min_code: int | None = None):
-    """A swath's tiles pieced together and cropped to where it reaches ``min_code`` (default: where
-    it is drawn, VISIBLE): (codes (ny, nx)
-    uint8, row 0 the north edge, max-pooled to at most MAX_SIDE a side; (x0, y0, x1, y1) in map
-    metres), or None if it has none yet."""
-    T = TRACK_TILE
+def mosaic(tiles: list, name: str, min_code: int | None = None):
+    """A swath's map tiles (swaths.map_tiles: coarse grids first, finer ones over them) pieced together at the finest
+    spacing among them and cropped to where it reaches ``min_code`` (default: where it is drawn, VISIBLE): (codes
+    (ny, nx) uint8, row 0 the north edge, the highest of the cells in each pixel where it would be over MAX_SIDE a side;
+    (x0, y0, x1, y1) in map metres), or None if it has none yet."""
     min_code = first_code(name) if min_code is None else min_code
-    items = [((ti, tj), a) for (n, ti, tj), a in list(store.tiles.items()) if n == name]
-    items = [(k, a) for k, a in items if int(a.max()) >= min_code]
-    if not items:
+    lst = []
+    for m, a in tiles:
+        jj, ii = np.nonzero(a >= min_code)
+        if jj.size:
+            h = (m["x1"] - m["x0"]) / m["nx"]
+            lst.append((h, m["x0"], m["y0"], a, m["x0"] + (int(ii.min()) - 1) * h, m["y0"] + (int(jj.min()) - 1) * h,
+                        m["x0"] + (int(ii.max()) + 2) * h, m["y0"] + (int(jj.max()) + 2) * h))
+    if not lst:
         return None
-    ti0 = min(k[0] for k, _ in items)
-    tj0 = min(k[1] for k, _ in items)
-    nx = (max(k[0] for k, _ in items) - ti0 + 1) * T
-    ny = (max(k[1] for k, _ in items) - tj0 + 1) * T
+    x0, y0 = min(q[4] for q in lst), min(q[5] for q in lst)
+    x1, y1 = max(q[6] for q in lst), max(q[7] for q in lst)
+    px = max(min(q[0] for q in lst), max(x1 - x0, y1 - y0) / MAX_SIDE)
+    nx, ny = (min(MAX_SIDE, max(1, math.ceil(d / px - 1e-6))) for d in (x1 - x0, y1 - y0))
     full = np.zeros((ny, nx), np.uint8)
-    for (ti, tj), a in items:
-        i, j = (ti - ti0) * T, (tj - tj0) * T
-        np.maximum(full[j:j + T, i:i + T], a, out=full[j:j + T, i:i + T])
-    jj, ii = np.nonzero(full >= min_code)
-    j0, j1 = max(int(jj.min()) - 1, 0), min(int(jj.max()) + 2, ny)
-    i0, i1 = max(int(ii.min()) - 1, 0), min(int(ii.max()) + 2, nx)
-    codes = full[j0:j1, i0:i1]
-    f = max(1, math.ceil(max(codes.shape) / MAX_SIDE))
-    if f > 1:
-        h, w = -(-codes.shape[0] // f) * f, -(-codes.shape[1] // f) * f
-        pad = np.zeros((h, w), np.uint8)
-        pad[:codes.shape[0], :codes.shape[1]] = codes
-        codes = pad.reshape(h // f, f, w // f, f).max(axis=(1, 3))
-        j1, i1 = j0 + h, i0 + w
-    x0, y0 = (ti0 * T + i0) * dx, (tj0 * T + j0) * dx
-    return codes[::-1].copy(), (x0, y0, (ti0 * T + i1) * dx, (tj0 * T + j1) * dx)
+    for h, tx, ty, a, *_ in lst:
+        n = a.shape[0]
+        if h > 0.999 * px:                       # its cells are pixels or larger: each pixel from the cell it is in
+            i, j = (np.floor((c0 + (np.arange(m) + 0.5) * px - t) / h).astype(int) for c0, m, t in ((x0, nx, tx), (y0, ny, ty)))
+            c, r = np.nonzero((i >= 0) & (i < n))[0], np.nonzero((j >= 0) & (j < n))[0]
+            if c.size and r.size:
+                at = np.ix_(r, c)
+                full[at] = np.maximum(full[at], a[np.ix_(j[r], i[c])])
+        else:                                    # smaller: the highest of those in it
+            i, j = (np.floor((t + (np.arange(n) + 0.5) * h - c0) / px).astype(int) for c0, t in ((x0, tx), (y0, ty)))
+            jj, ii = np.nonzero(a)
+            ok = (i[ii] >= 0) & (i[ii] < nx) & (j[jj] >= 0) & (j[jj] < ny)
+            np.maximum.at(full, (j[jj[ok]], i[ii[ok]]), a[jj[ok], ii[ok]])
+    return full[::-1].copy(), (x0, y0, x0 + nx * px, y0 + ny * px)
 
 
-def image(store, name: str, dx: float):
+def image(tiles: list, name: str):
     """(PNG bytes, (x0, y0, x1, y1)) of a swath, or None."""
-    m = mosaic(store, name, dx)
+    m = mosaic(tiles, name)
     if m is None:
         return None
     codes, box = m

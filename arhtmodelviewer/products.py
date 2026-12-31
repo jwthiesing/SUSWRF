@@ -8,6 +8,7 @@ the asinh of their value over that number instead (okubo.py).
 from __future__ import annotations
 
 import logging
+import math
 import zlib
 
 import numpy as np
@@ -15,6 +16,8 @@ import numpy as np
 from . import okubo
 
 log = logging.getLogger(__name__)
+
+VORT_S = 0.005     # 1/s: the vorticity swath's codes run evenly up to about here, by powers of ten beyond, to 2 1/s
 
 # name: (scale, offset, units, label)
 CODECS = {
@@ -33,6 +36,7 @@ CODECS = {
     "rain": (8.0, 1.0, "mm", "Accumulated rain (log2 scale)"),
     "uhtrack": (0.1, 1.0, "m2/s2", "Run-max 2-5 km UH (storm tracks)"),
     "windtrack": (2.0, 1.0, "m/s", "Run-max lowest-level wind (wind swaths)"),
+    "vorttrack": (254.0 / math.asinh(2.0 / VORT_S), 1.0, "1/s", "Run-max lowest-level cyclonic vorticity (vorticity swaths)"),
     "efswath": (2.0, 1.0, "m/s", "EF swath: the tornadoes' run-max wind (grids of 200 m or finer)"),
     # Okubo-Weiss (okubo.py): the codes are of asinh(value / ASINH[name])
     "ow": (okubo.CODE_SCALE, okubo.CODE_OFFSET, "1/s2", "Lowest-level Okubo-Weiss"),
@@ -51,64 +55,7 @@ CODECS = {
     "wind10": (2.0, 1.0, "m/s", "10 m wind (1-min sustained)"),
 }
 
-ASINH = dict.fromkeys(okubo.PRODUCTS + ("owtrack",), okubo.ASINH_S)
-
-TRACK_TILE = 64
-
-
-class TrackStore:
-    """Run-max swaths on world-anchored tiles (they outlive the patches)."""
-
-    def __init__(self):
-        self.tiles = {}   # (name, ti, tj) -> uint8 (T, T)
-
-    def update(self, name: str, rect, codes: np.ndarray) -> None:
-        T = TRACK_TILE
-        i0, j0, ny, nx = rect.i0, rect.j0, codes.shape[0], codes.shape[1]
-        for tj in range(j0 // T, (j0 + ny - 1) // T + 1):
-            for ti in range(i0 // T, (i0 + nx - 1) // T + 1):
-                a0, a1 = max(ti * T, i0), min((ti + 1) * T, i0 + nx)
-                b0, b1 = max(tj * T, j0), min((tj + 1) * T, j0 + ny)
-                sub = codes[b0 - j0:b1 - j0, a0 - i0:a1 - i0]
-                if not sub.any():
-                    continue
-                key = (name, ti, tj)
-                tile = self.tiles.get(key)
-                if tile is None:
-                    tile = self.tiles[key] = np.zeros((T, T), np.uint8)
-                view = tile[b0 - tj * T:b1 - tj * T, a0 - ti * T:a1 - ti * T]
-                np.maximum(view, sub, out=view)
-
-    def rescale(self, factor: int) -> None:
-        """The swaths onto a grid ``factor`` (2) times coarser -- each new cell the most of the 2 x 2 it covers -- or
-        (-2) twice finer (each cell repeated): the run's grid was regridded (Engine.regrid)."""
-        T = TRACK_TILE
-        old, self.tiles = self.tiles, {}
-        for (name, ti, tj), a in old.items():
-            j, i = np.nonzero(a)
-            if not len(j):
-                continue
-            I, J = ti * T + i, tj * T + j               # world cells
-            v = a[j, i]
-            if factor == 2:
-                pts = [(I // 2, J // 2, v)]
-            else:
-                pts = [(2 * I + di, 2 * J + dj, v) for di in (0, 1) for dj in (0, 1)]
-            for II, JJ, vv in pts:
-                ti2, tj2 = II // T, JJ // T
-                for key in set(zip(ti2.tolist(), tj2.tolist())):
-                    m = (ti2 == key[0]) & (tj2 == key[1])
-                    tile = self.tiles.setdefault((name,) + key, np.zeros((T, T), np.uint8))
-                    np.maximum.at(tile, (JJ[m] - key[1] * T, II[m] - key[0] * T), vv[m])
-
-    def pack(self, t: float, name: str, dx: float) -> bytes | None:
-        T = TRACK_TILE
-        items = [((ti, tj), a) for (n, ti, tj), a in self.tiles.items() if n == name]
-        if not items:
-            return None
-        lst = [({"x0": ti * T * dx, "y0": tj * T * dx, "x1": (ti + 1) * T * dx, "y1": (tj + 1) * T * dx,
-                 "nx": T, "ny": T}, a.copy()) for (ti, tj), a in items]
-        return pack_frame_product(t, name, lst)
+ASINH = {**dict.fromkeys(okubo.PRODUCTS + ("owtrack",), okubo.ASINH_S), "vorttrack": VORT_S}
 
 
 def _encode(val, name, mask=None):
@@ -181,11 +128,11 @@ def surface_convergence(patch):
 _SWATH = {}
 
 
-def _swath_kernels():
-    """swath_codes' arithmetic in two kernels: every operator rounded, in the order of updraft_helicity, low_wind and
-    _encode (the results are theirs to the bit); the sum over the levels stays CuPy's own between them."""
+def _swath_kernel():
+    """updraft_helicity's terms in one kernel: every operator rounded, in its order (the results are its to the bit);
+    the sum over the levels stays CuPy's own."""
     import cupy as cp
-    if "codes" not in _SWATH:
+    if "uh" not in _SWATH:
         _SWATH["uh"] = cp.ElementwiseKernel(
             "raw float32 u, raw float32 v, raw float32 w, raw float32 dz, float32 d1, float32 d2, float32 cyc, "
             "int32 ny, int32 nx", "float32 y", """
@@ -206,52 +153,30 @@ def _swath_kernels():
             #undef UM
             #undef VM
             """, "arht_swath_uh", options=("-fmad=false",))
-        _SWATH["codes"] = cp.ElementwiseKernel(
-            "float32 s, raw float32 u, raw float32 v, float32 mx, float32 my, float32 a0, float32 b0, float32 a1, "
-            "float32 b1, int32 nx, int32 n", "float32 uh, raw uint8 out", """
-            #define CODE(x, a, b) (unsigned char)(min(max(rintf(__fadd_rn(__fmul_rn((x), (a)), (b))), 1.0f), 255.0f))
-            const int j = i / nx, c = i % nx;
-            uh = isnan(s) ? (float)(NAN) : max(s, 0.0f);
-            const float uu = __fadd_rn(__fmul_rn(0.5f, __fadd_rn(u[i + j + 1], u[i + j])), mx);
-            const float vv = __fadd_rn(__fmul_rn(0.5f, __fadd_rn(v[i + nx], v[i])), my);
-            const float ws = __fsqrt_rn(__fadd_rn(__fmul_rn(uu, uu), __fmul_rn(vv, vv)));
-            out[i] = isnan(uh) ? 0 : CODE(uh, a0, b0);
-            out[n + i] = isnan(ws) ? 0 : CODE(ws, a1, b1);
-            #undef CODE
-            """, "arht_swath_codes", options=("-fmad=false",),
-            preamble="#ifndef NAN\n#define NAN __int_as_float(0x7fffffff)\n#endif\n")          # (cp.maximum's)
-    return _SWATH["uh"], _SWATH["codes"]
+    return _SWATH["uh"]
 
 
-def swath_codes(patch):
-    """One patch's part of the run-max swaths now: ({"uhtrack": codes, "windtrack": codes}, the
-    2-5 km UH itself, on the GPU)."""
+def swath_uh(patch):
+    """updraft_helicity of one patch, for the run-max swath (float32 (ny, nx), on the GPU)."""
     import cupy as cp
     env, st = patch.env, patch.state
-    zh, dx, cyc, (mx, my) = env.z_h, env.grid.dx, getattr(env, "cyc", 1.0), env.motion
+    zh, dx, cyc = env.z_h, env.grid.dx, getattr(env, "cyc", 1.0)
     ny, nx = st.w.shape[1:]
     k2, k5 = int(np.searchsorted(zh, 2000.0)), int(np.searchsorted(zh, 5000.0))
     # (Python numbers only: a NumPy one would make the original's arithmetic double)
     plain = getattr(cp, "__cpu_backend__", False) and not getattr(cp, "__metal_backend__", False)     # (the CPU backend)
     if (plain or k5 <= k2 or ny < 2 or nx < 2
-            or not all(type(a) in (int, float) for a in (dx, cyc, mx, my))
+            or not all(type(a) in (int, float) for a in (dx, cyc))
             or not all(a.dtype == cp.float32 and a.flags.c_contiguous for a in (st.u, st.v, st.w))
             or st.u.shape[1:] != (ny, nx + 1) or st.v.shape[1:] != (ny + 1, nx)):
-        uh = updraft_helicity(patch)
-        return {"uhtrack": _encode(uh, "uhtrack"), "windtrack": _encode(low_wind(patch)[0], "windtrack")}, uh
+        return updraft_helicity(patch)
     key = (id(env.z_w), k2, k5)
     dz = _SWATH.get("dz")
     if dz is None or dz[0] != key:
         dz = _SWATH["dz"] = (key, cp.asarray(np.diff(env.z_w)[k2:k5], dtype=cp.float32), env.z_w)
-    term, codes = _swath_kernels()
-    y = term(st.u[k2:k5], st.v[k2:k5], st.w[k2:k5 + 1], dz[1], dx, 2.0 * dx, cyc, ny, nx,
+    y = _swath_kernel()(st.u[k2:k5], st.v[k2:k5], st.w[k2:k5 + 1], dz[1], dx, 2.0 * dx, cyc, ny, nx,
              cp.empty((k5 - k2, ny, nx), cp.float32))
-    out = cp.empty((2, ny, nx), cp.uint8)
-    (a0, b0), (a1, b1) = CODECS["uhtrack"][:2], CODECS["windtrack"][:2]
-    uh = cp.empty((ny, nx), cp.float32)
-    codes(y.sum(axis=0), st.u[0], st.v[0], mx, my, a0, b0, a1, b1, nx, ny * nx, uh, out)
-    out = cp.asnumpy(out)
-    return {"uhtrack": out[0], "windtrack": out[1]}, uh
+    return cp.maximum(y.sum(axis=0), 0.0)
 
 
 def patch_products(patch, fields=None) -> dict:

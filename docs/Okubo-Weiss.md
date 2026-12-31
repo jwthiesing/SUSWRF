@@ -75,7 +75,8 @@ wind for a while and shows as thin straight lines of deformation. The lines are 
   removed. A moving nest's past stays where it happened.
 - The outer 6 cells of each grid are left out: that is its boundary zone and the difference across it.
 - Each spacing has its own layer of tiles; they are never merged. The map shows the lowest value any grid had at a
-  place, and the pointer says which spacing it came from. So a tornado zoom's part of a track looks stronger than the
+  place, and the pointer says which spacing it came from. A grid leaves out the ground under a finer one while that one
+  is there, so a nest's track is drawn with the nest's own cells. So a tornado zoom's part of a track looks stronger than the
   same track on the coarse grid.
 - If the watchdog takes the run back to a checkpoint, what was added since then is dropped.
 - Grids finer than 10 m are drawn at 10 m or a little coarser, the lowest of the cells in each pixel.

@@ -205,7 +205,7 @@ class Radar(Case):
 
 
 class Swaths(Case):
-    def test_codes(self):
+    def test_helicity(self):
         r = np.random.default_rng(2)
         pad = lambda a, ax: np.concatenate([a, np.take(a, [-1], ax)], ax).astype(f4)
         u, v, w = pad(S["uc"], 2), pad(S["vc"], 1), pad(5 * S["wc"], 0)
@@ -214,14 +214,12 @@ class Swaths(Case):
 
             def run():
                 p = N(env=N(z_h=ZH, z_w=ZW, grid=N(dx=DX), cyc=cyc, motion=(12.5, -3.25)), state=N(**dict(zip("uvw", map(queued, arrs)))))
-                codes, uh = products.swath_codes(p)
-                return codes["uhtrack"], codes["windtrack"], host(uh)
+                return host(products.swath_uh(p))
             with mock.patch.object(cp, "__metal_backend__", False):
                 plain = run()
             fast = run()
-            self.assertGreater(int(plain[0].max()), 3)                       # (10 m2/s2 a code)
-            for a, b, what in zip(plain, fast, ("helicity codes", "wind codes", "helicity")):
-                self.same(a, b, what)
+            self.assertGreater(float(plain.max()), 20.0)
+            self.same(plain, fast, "helicity")
         self.ran("arht_swath_uh")
 
 

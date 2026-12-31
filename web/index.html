@@ -384,6 +384,19 @@
       </div>
       <div id="gridNowRow" class="row hidden"><div id="gridNow" class="hint"></div></div>
       <p id="domainHint" class="hint">The domain is unlimited: storms live in patches that follow, grow and merge around them anywhere on the map.</p>
+      <h3>Tornado zoom</h3>
+      <div class="row"><label title="How fine a tornado zoom's grid is, for zooms you place on the map and for the auto zoom (which takes Ultra instead of the PC explosion grids). The same setting as beside the map's Tornado zoom tool. Changed during a run, the running zooms switch where they are">Detail <select data-mirror="tornadoDetail"></select></label></div>
+      <div class="row grid2">
+        <label title="The box a click with the Tornado zoom tool puts on a storm, km a side. Each detail keeps its own size. The auto zoom uses the usual box for its detail">Click box (km) <input data-mirror="tornadoBoxKm" type="number" min="0.05" max="60" step="0.5"></label>
+        <label title="A finer grid inside the zoom's finest one that goes onto the vortex itself once it is EF0 or stronger. Needs Ultra or Extreme">Vortex core <select data-mirror="tornadoCore"></select></label>
+      </div>
+      <div class="row"><label class="chk" title="A tornado zoom goes on by itself, onto a storm whose low-level rotation is about to reach tornado strength. Set before a run, the run starts with it; changed during a run, it applies at once"><input data-mirror="tornadoAuto" type="checkbox"> Auto zoom (zooms place themselves)</label></div>
+      <div id="autoZoomRow" class="row grid2 hidden">
+        <label title="How long before the expected tornado the auto zoom goes on">Goes on <select data-mirror="tornadoAutoSens"></select></label>
+        <label title="How many storms the auto zoom may be on at once. Each costs about as much as one zoom">Storms at once <select data-mirror="tornadoAutoMax"></select></label>
+        <label class="chk" title="Start at a cheaper detail when a tornado looks near, and refine to the one chosen above as it comes"><input data-mirror="tornadoAutoBuild" type="checkbox"> Build up in steps</label>
+        <label title="The detail the build-up starts at">Starting at <select data-mirror="tornadoAutoFrom"></select></label>
+      </div>
     </section>
 
     <section id="tab-physics" class="tab">
@@ -748,7 +761,7 @@
       <p id="gr2RadarNote" class="hint"></p>
       <div class="row buttons"><button id="gr2Sites" title="GR2Analyst only shows radars that are in its own site list (radars.gis). This adds the 625 international radars to it (Windows asks once for permission; the list is backed up first). Not needed for US radars.">Add world radars to GR2Analyst</button></div>
       <p id="gr2SitesNote" class="hint"></p>
-      <p class="hint">Storm tracks: Placefile Manager → + → <code id="placeUh"></code> (UH tracks) or <code id="placeWind"></code> (wind swaths).</p>
+      <p class="hint">Storm tracks: Placefile Manager → + → <code id="placeUh"></code> (UH tracks), <code id="placeWind"></code> (wind swaths) or <code id="placeVort"></code> (vorticity swaths).</p>
       <p class="hint">Warnings (SPS, severe, tornado, PDS, tornado emergency, issued automatically): Placefile Manager → + → <code id="placeWarn"></code>.</p>
       <p class="hint">METARs (simulated, every 10 model minutes, at the real airports and state mesonet sites within 250 km of the run's radars; they follow the radar loop, and the full report shows on hover): Placefile Manager → + → <code id="placeMetar"></code>.</p>
     </section>

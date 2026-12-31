@@ -11,13 +11,13 @@ const MiniMap = (() => {
     ['ow01', '0–1 km minimum Okubo-Weiss'], ['ow03', '0–3 km minimum Okubo-Weiss'],
     ['ow1km', '1 km AGL Okubo-Weiss'], ['ow3km', '3 km AGL Okubo-Weiss'], ['ow5km', '5 km AGL Okubo-Weiss'],
     ['conv', 'Surface convergence'], ['rain', 'Accumulated rain'], ['vis', 'Visibility in snow (winter mode)'], ['snow', 'Snow on the ground (winter mode)'],
-    ['uhtrack', 'Storm tracks (run-max UH)'], ['windtrack', 'Wind swaths (run-max)'],
+    ['uhtrack', 'Storm tracks (run-max UH)'], ['windtrack', 'Wind swaths (run-max)'], ['vorttrack', 'Vorticity swaths (run-max)'],
     ['owtrack', 'Minimum Okubo-Weiss swath'], ['ir', 'Satellite IR (simulated)'],
   ];
   const RADAR = [['REF', 'Radar reflectivity'], ['VEL', 'Radar velocity'], ['SRV', 'Storm-relative velocity'],
                  ['ZDR', 'Differential reflectivity'], ['RHO', 'Correlation coefficient'], ['SW', 'Spectrum width']];
   const SHORT = { cref: 'CREF', ref1km: 'REF 1 km', reflow: 'REF low', thp: 'θ′', pprime: 'p′', wmax: 'W max', uh25: 'UH 2–5', wspd: 'Wind',
-                  vort: 'Vort', conv: 'CONV', rain: 'Rain', vis: 'Visibility', snow: 'Snow', uhtrack: 'UH tracks', windtrack: 'Wind swaths', ir: 'IR', REF: 'REF', VEL: 'VEL',
+                  vort: 'Vort', conv: 'CONV', rain: 'Rain', vis: 'Visibility', snow: 'Snow', uhtrack: 'UH tracks', windtrack: 'Wind swaths', vorttrack: 'Vort swaths', ir: 'IR', REF: 'REF', VEL: 'VEL',
                   ow: 'OW', ow01: 'OW 0–1', ow03: 'OW 0–3', ow1km: 'OW 1 km', ow3km: 'OW 3 km', ow5km: 'OW 5 km', owtrack: 'OW swath',
                   SRV: 'SRV', ZDR: 'ZDR', RHO: 'CC', SW: 'SW' };
   const LOOP_WINDOW_S = 1800, LOOP_STEP_MS = 220;

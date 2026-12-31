@@ -652,12 +652,13 @@ class Simulation:
         self.boundaries: list[Boundary] = []
         self.pockets = None                     # pockets.SoundingPockets: more soundings eased into the run's
         self.lows = []
-        self.tracks = products.TrackStore()
         from .efswath import EFSwath
         self.efswath = EFSwath()                 # the tornadoes' EF swath on the fine grids (efswath.py)
         from . import okubo
         self.owswath = okubo.MinSwath()         # the run-min Okubo-Weiss of every grid (okubo.py)
-        self.swath_version = 0                  # swath updates so far (the placefile's image URL)
+        from . import swaths
+        self.tracks = {name: swaths.MaxSwath(name) for name in swaths.NAMES}    # the run-max swaths (swaths.py)
+        self.swath_tiles = (0, {})              # (version, {name: tiles}) of the newest map frame, for the placefiles
         self._next_swath = 0.0
         self.uh_peaks: list[dict] = []          # each new run-max 2-5 km UH: value, t, x, y
         if s.get("seed") is None:
@@ -2867,12 +2868,8 @@ class Simulation:
 
     def _regrid(self, factor: int) -> dict:
         """The run's grid ``factor`` (2) times coarser or (-2) twice finer (Engine.regrid), with what the run keeps on
-        it: the swaths' tiles, the auto zoom's own zooms (their new ids), the next frame."""
+        it: the auto zoom's own zooms (their new ids), the next frame."""
         out = self.engine.regrid(factor)
-        try:
-            self.tracks.rescale(factor)
-        except Exception as exc:                  # noqa: BLE001 - the swaths only
-            self.engine.note("patch", f"the run-max swaths could not follow the regrid: {exc}")
         ids = out.get("zooms") or {}
         self._az_zooms = {ids[k]: v for k, v in self._az_zooms.items() if k in ids}
         self.settings["grid_now"] = out["dx"]
@@ -4662,7 +4659,6 @@ class Simulation:
         self._frame_now, self._frame_wall = False, time.time()
         per = {}
         metas = []
-        dx = self.env.grid.dx
         made = {}                                   # patch id -> its products, for the nests' parents
         for p in eng.patches:
             self._checkpoint()
@@ -4676,11 +4672,16 @@ class Simulation:
         epoch = self.start_ms + int(round(eng.t * 1000))
         fr = Frame(t=eng.t, epoch_ms=epoch, patches=metas, products={}, nests=eng.nests.to_json() if eng.nests else [])
         # storm-track swaths live on world tiles, so they stay after a patch moves on (_update_swaths)
-        blobs = {dst: self.tracks.pack(eng.t, dst, dx) for dst in ("uhtrack", "windtrack")}
+        blobs = {}
         try:
             blobs["owtrack"] = self.owswath.snapshot()       # (packed with the frame, _add_frame)
         except Exception as exc:
-            self._ow_note(exc)
+            self._swath_note("owtrack", exc)
+        for name, store in self.tracks.items():
+            try:
+                blobs[name] = store.snapshot()
+            except Exception as exc:
+                self._swath_note(name, exc)
         # the EF swath: packed again only when it has changed (frames share the bytes)
         ef = None
         if self._ef_packed != self.efswath.version:
@@ -4718,12 +4719,17 @@ class Simulation:
         for name, lst in per.items():
             sm = self._storm_motion_json() if name == "wspdsr" else None
             fr.products[name] = products.compress(products.pack_frame_product(fr.t, name, lst, sm))
-        for dst, blob in blobs.items():
+        from . import okubo, swaths
+        tracks = {}
+        for dst, layers in blobs.items():
             if dst == "owtrack":
-                from . import okubo
-                blob = okubo.pack(fr.t, blob)
+                blob = okubo.pack(fr.t, layers)
+            else:
+                tracks[dst] = tiles = swaths.map_tiles(layers, dst)
+                blob = products.pack_frame_product(fr.t, dst, tiles) if tiles else None
             if blob is not None:
                 fr.products[dst] = products.compress(blob)
+        self.swath_tiles = (self.swath_tiles[0] + 1, tracks)
         if ef is not None:
             self._ef_blob = None if ef[0] is None else products.compress(ef[0])
         if self._ef_blob is not None:
@@ -4888,44 +4894,59 @@ class Simulation:
                 log.warning("EF swath: %s", exc)
 
     def _ow_add(self, patch) -> None:
-        """A grid's winds into the run-min Okubo-Weiss swath (okubo.MinSwath); never the run's end."""
+        """A nest's winds into the swaths kept at every step (okubo.MinSwath, swaths.MaxSwath); never the run's end."""
+        nests = self.engine.nest_patches()
+        for name, store in self._step_swaths():
+            try:
+                store.add(patch, nests=nests)
+            except Exception as exc:          # (out of memory included)
+                self._swath_note(name, exc)
+
+    def _step_swaths(self) -> tuple:
+        return (("owtrack", self.owswath), ("windtrack", self.tracks["windtrack"]), ("vorttrack", self.tracks["vorttrack"]))
+
+    def _swath_step(self, name, store, own, nests) -> None:
+        eng = self.engine
+        cp_ = eng._checkpoint
         try:
-            self.owswath.add(patch)
-        except Exception as exc:              # (out of memory included)
-            self._ow_note(exc)
+            store.step(eng.t, own, {p.id for p in eng.patches + eng.nest_patches()}, cp_[0] if cp_ is not None else None,
+                       nests)
+        except Exception as exc:
+            self._swath_note(name, exc)
 
     def _ow_step(self) -> None:
-        """The Okubo-Weiss swath after each model step: the run's own patches (the nests come by sub-step)."""
-        eng = self.engine
-        try:
-            cp_ = eng._checkpoint
-            self.owswath.step(eng.t, eng.patches, {p.id for p in eng.patches + eng.nest_patches()},
-                              cp_[0] if cp_ is not None else None)
-        except Exception as exc:
-            self._ow_note(exc)
+        """Those swaths after each model step: the run's own patches (the nests come by sub-step)."""
+        for name, store in self._step_swaths():
+            self._swath_step(name, store, self.engine.patches, self.engine.nest_patches())
 
-    def _ow_note(self, exc) -> None:
-        if not getattr(self, "_ow_failed", False):
-            self._ow_failed = True
-            log.warning("Okubo-Weiss swath: %s", exc)
+    def _swath_note(self, name, exc) -> None:
+        failed = self.__dict__.setdefault("_swath_failed", set())
+        if name not in failed:
+            failed.add(name)
+            log.warning("swath %s: %s", name, exc)
 
     def _update_swaths(self):
-        """The run-max swaths, every SWATH_EVERY s of model time: storm tracks (2-5 km UH) and wind
-        swaths on world tiles that outlive the patches, and the run's strongest UH (when and where)
-        for the page, the placefile and the Log."""
+        """Every SWATH_EVERY s of model time: the storm tracks (run-max 2-5 km UH) of the run's grid and its nests, and
+        the strongest UH on the run's own grid (when and where) for the page, the placefile and the Log."""
         import cupy as cp
         eng, dx = self.engine, self.env.grid.dx
         t = eng.t
         while self.uh_peaks and self.uh_peaks[-1]["t"] > t:      # from a run a rollback discarded
             self.uh_peaks.pop()
-        ox = int(round(self.env.offset[0] / dx))
-        oy = int(round(self.env.offset[1] / dx))
         best = None
+        store = self.tracks["uhtrack"]
+        nests = [q for q in eng.nest_patches() if float(q.env.z_w[-1]) >= 5000.0]     # (a lower one has no such helicity)
+        self._swath_step("uhtrack", store, eng.patches, nests)
+        for p in nests:
+            try:
+                store.add(p, nests=nests)
+            except Exception as exc:
+                self._swath_note("uhtrack", exc)
+        fields, store.fields = store.fields, {}
         for p in eng.patches:
-            r = p.rect
-            codes, uh = products.swath_codes(p)
-            for name, arr in codes.items():
-                self.tracks.update(name, Rect(r.i0 + ox, r.j0 + oy, r.nx, r.ny), arr)
+            r, uh = p.rect, fields.get(p.id)
+            if uh is None:
+                continue
             k = int(cp.argmax(uh))
             v = float(uh.ravel()[k])
             if math.isfinite(v) and (best is None or v > best[0]):
@@ -4935,7 +4956,6 @@ class Simulation:
             self.efswath.flush()
         except Exception:                     # the EF swath must never stop the run
             log.exception("EF swath flush failed")
-        self.swath_version += 1
         self._next_swath = t + SWATH_EVERY
         prev = self.uh_peaks[-1]["value"] if self.uh_peaks else 0.0
         if best is None or best[0] <= prev:

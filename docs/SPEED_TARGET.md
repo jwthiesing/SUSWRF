@@ -43,8 +43,8 @@ The Log lists every grid's predicted speed and the one picked.
      array moves, including the physics driver's.
    - **All or nothing:** all new patches are built before any old one is released, so a failure leaves the run as it
      was.
-   - **Afterwards:** the zooms and refinement nests are rebuilt and put back on their storms. The swath tiles are
-     resampled. The rollback checkpoint and per-patch memories reset.
+   - **Afterwards:** the zooms and refinement nests are rebuilt and put back on their storms. The swaths keep what
+     each spacing recorded. The rollback checkpoint and per-patch memories reset.
    - **Cost:** about 8× less work. The zooms keep their fine detail: their own nests are snapshotted before the regrid,
      and the rebuilt ones are seeded from them (`nest.Nests._seed_from_snapshots`, from v2.3).
 5. If the grid can't coarsen any further and it's still too slow, it says so once.
@@ -293,7 +293,7 @@ margins ×0.85 → ×0.7, then the grid 350 m → 700 m. Then margins back, one 
 died off. The fast card never needed the grid or the margins.
 
 The transfer maths checks out (CPU stand-in): exact 2×2 block means and face means, integer fields kept, a smooth field
-interpolated back within 0.3 % of its range, swath tiles resampled both ways.
+interpolated back within 0.3 % of its range.
 
 In every run the governor's measured costs matched the fake card's within 1 %. **The regrid has not run on a real GPU
 yet:** try **Grid 2× coarser now** on a running run first.

@@ -1744,7 +1744,7 @@ class Handler(BaseHTTPRequestHandler):
             if metars.icon_size(size * 96.0 / metars.ICON) != size:
                 return self._error(404, "no icons of that size")
             return self._send(200, metars.barb_sheet(size), "image/png", cache=True)
-        m = re.fullmatch(r"(uhtrack|windtrack)(?:\.txt|-(\d{8}-\d{6})-(\d+)\.png)", parts[0].lower())
+        m = re.fullmatch(r"(uhtrack|windtrack|vorttrack)(?:\.txt|-(\d{8}-\d{6})-(\d+)\.png)", parts[0].lower())
         if m and len(parts) == 1:
             return self._placefile(m[1]) if m[2] is None else self._swath_png(m[1], m[2], int(m[3]))
         site = parts[0].upper()
@@ -1779,19 +1779,19 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_range(data, modified)
 
     def _placefile(self, name: str):
-        """/poll/uhtrack.txt, /poll/windtrack.txt: the run's run-max swath as a GR2Analyst /
+        """/poll/uhtrack.txt, windtrack.txt, vorttrack.txt: the run's run-max swath as a GR2Analyst /
         Supercell-Wx placefile (placefile.py), its image at a URL of its own for each update."""
         sim = APP.sim
         env = getattr(sim, "env", None)
         box = url = peak = None
         label = ""
         if sim is not None and env is not None:
-            ver = sim.swath_version
+            ver, tiles = sim.swath_tiles
             key = (sim.run_id, name, ver)
             with _SWATHS_LOCK:
                 got = _SWATHS.get(key)
                 if got is None:
-                    got = placefile.image(sim.tracks, name, env.grid.dx)
+                    got = placefile.image(tiles.get(name) or [], name)
                     if got is not None:
                         _SWATHS[key] = got
                         old = [k for k in _SWATHS if k[0] != sim.run_id]
@@ -1809,7 +1809,7 @@ class Handler(BaseHTTPRequestHandler):
                 when = level2.utc(sim.start_ms + p["t"] * 1000.0).strftime("%H:%M:%S")     # before 1970 too
                 label = (f"Run-max 2-5 km UH {p['value']:.0f} m2/s2 at +{int(p['t'] // 3600)}:"
                          f"{int(p['t'] // 60) % 60:02d} ({when}Z model time)")
-        title = f"Atmos-WRF {'storm tracks (run-max UH)' if name == 'uhtrack' else 'wind swaths (run-max)'}" + (
+        title = f"Atmos-WRF {placefile.NAMES[name]}" + (
             f" {sim.run_id}" if sim is not None else "")
         body = placefile.text(name, box, sim.proj if sim is not None else None, url, title, peak=peak, label=label)
         return self._send(200, body.encode(), "text/plain")

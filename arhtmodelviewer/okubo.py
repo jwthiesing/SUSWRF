@@ -38,6 +38,7 @@ PRODUCTS = ("ow", "ow01", "ow03", "ow1km", "ow3km", "ow5km")
 EDGE = 6               # cells at a grid's edge left out of the swath: its boundary zone (5) and the difference across it
 TILE = 128             # cells a side of a swath tile
 PACK_DX = 10.0         # m: the swath's map tiles are no finer than this (the lowest of the cells in each pixel)
+COVERED = 0.95         # of a coarse cell under finer ones: it need not be drawn under them
 
 
 def okubo_weiss(u, v, dx, dy=None):
@@ -79,6 +80,12 @@ _PLACE = """
     const int j0 = jj > 0 ? jj - 1 : 0, j1 = jj < ny - 1 ? jj + 1 : jj;
     const float rx = 1.0f / ((i1 - i0) * dx), ry = 1.0f / ((j1 - j0) * dy);
 """
+# whether a swath takes this cell: inside the grid's edge and in none of the finer grids' boxes (_holes)
+_COUNTS = """
+    bool counts = ii >= edge && jj >= edge && ii < nx - edge && jj < ny - edge;
+    for (int h = 0; h < nh; ++h)
+        if (ii >= holes[4 * h] && jj >= holes[4 * h + 1] && ii < holes[4 * h + 2] && jj < holes[4 * h + 3]) counts = false;
+"""
 _KERNELS = {}
 
 
@@ -116,9 +123,9 @@ def _kernel(name):
                 "arht_ow_codes")
         else:
             _KERNELS[name] = cp.ElementwiseKernel(
-                "raw float32 u, raw float32 v, float32 dx, float32 dy, int32 ny, int32 nx, int32 edge",
-                "raw float32 low", _PLACE + """
-                if (ii >= edge && jj >= edge && ii < nx - edge && jj < ny - edge) {
+                "raw float32 u, raw float32 v, float32 dx, float32 dy, int32 ny, int32 nx, int32 edge, "
+                "raw int32 holes, int32 nh", "raw float32 low", _PLACE + _COUNTS + """
+                if (counts) {
                     GRAD(0, ux, uy, vx, vy)
                     const float o = OW(ux, uy, vx, vy);
                     if (isfinite(o) && o < low[i]) low[i] = o;
@@ -171,6 +178,35 @@ def patch_codes(patch) -> dict:
 
 
 # ------------------------------------------------------------------ the run-minimum swath
+_HOLES = {}
+
+
+def _holes(patch, nests) -> tuple:
+    """(int32 boxes on the device, how many) of the cells of ``patch`` that lie whole inside a finer grid, its outer EDGE
+    cells aside."""
+    import cupy as cp
+    dx, dy = _spacing(patch.env)
+    ny, nx = patch.state.w.shape[1:]
+    out = []
+    for q in nests:
+        qx, qy = _spacing(q.env)
+        if qx >= 0.999 * dx or q.state is None:
+            continue
+        my, mx = q.state.w.shape[1:]
+        x0, y0 = q.world_x0() - patch.world_x0(), q.world_y0() - patch.world_y0()
+        i0, i1 = math.ceil((x0 + EDGE * qx) / dx - 1e-3), math.floor((x0 + (mx - EDGE) * qx) / dx + 1e-3)
+        j0, j1 = math.ceil((y0 + EDGE * qy) / dy - 1e-3), math.floor((y0 + (my - EDGE) * qy) / dy + 1e-3)
+        i0, i1, j0, j1 = max(i0, 0), min(i1, nx), max(j0, 0), min(j1, ny)
+        if i1 > i0 and j1 > j0:
+            out += [i0, j0, i1, j1]
+    key = tuple(out)
+    if key not in _HOLES:
+        if len(_HOLES) > 64:
+            _HOLES.clear()
+        _HOLES[key] = cp.asarray(out or [0, 0, 0, 0], dtype=cp.int32)
+    return _HOLES[key], len(out) // 4
+
+
 class MinSwath:
     """The lowest lowest-level OW each place on the ground has had ("owtrack"), as float32.
 
@@ -181,9 +217,12 @@ class MinSwath:
 
     OW depends on the grid spacing (it is made of squared differences), so the layers are never merged into one field:
     the map shows, at each place, the lowest value any grid had there, and each map tile says which spacing it is of.
+    A grid leaves out the ground under a finer one (add).
 
     What came after the engine's last checkpoint waits in ``recent``: if the watchdog takes the run back to that
     checkpoint, the winds that made it (perhaps a blow-up's) never happened, and it is dropped."""
+
+    own_edge = EDGE                      # cells left out round the run's own patches (nests: always EDGE)
 
     def __init__(self):
         self.kept: dict = {}             # dx (m, to 0.001) -> {(ti, tj): float32 (TILE, TILE), +inf = none}
@@ -192,8 +231,10 @@ class MinSwath:
         self.t = -math.inf
         self.checkpoint = None
 
-    def add(self, patch) -> None:
-        """One grid's winds now (after a step of its own)."""
+    def add(self, patch, edge: int = EDGE, nests=()) -> None:
+        """One grid's winds now (after a step of its own), without its outer ``edge`` cells and without those under a
+        finer one of ``nests``, which records that ground itself: so the coarse grid's value stands only for the times
+        no finer grid was there."""
         import cupy as cp
         st = patch.state
         if st is None or getattr(st, "u", None) is None:
@@ -209,12 +250,18 @@ class MinSwath:
         if b is None:
             b = self.bufs[patch.id] = {"key": key, "dx": dx, "i0": i0, "j0": j0,
                                        "a": cp.full((ny, nx), cp.inf, cp.float32)}
-        u, v = _winds(st, 1)
-        _kernel("swath")(u, v, dx, dy, ny, nx, EDGE, b["a"], size=ny * nx)
+        self._low(patch, b["a"], edge, *_holes(patch, nests))
 
-    def step(self, t: float, patches, live, checkpoint=None) -> None:
+    def _low(self, patch, a, edge, holes, nh) -> None:
+        """The grid's value now into its running minimum ``a``."""
+        u, v = _winds(patch.state, 1)
+        dx, dy = _spacing(patch.env)
+        ny, nx = a.shape
+        _kernel("swath")(u, v, dx, dy, ny, nx, edge, holes, nh, a, size=ny * nx)
+
+    def step(self, t: float, patches, live, checkpoint=None, nests=()) -> None:
         """After each step of the run to ``t``: its own grids ``patches`` added, the grids not in ``live`` (ids) put
-        away; ``checkpoint``: the time of the engine's last one."""
+        away; ``checkpoint``: the time of the engine's last one; ``nests``: the finer grids over them (add)."""
         if t < self.t:                                        # taken back to it
             self.bufs.clear()
             self.recent.clear()
@@ -227,7 +274,7 @@ class MinSwath:
         for pid in [k for k in self.bufs if k not in live]:
             self._put(self.bufs.pop(pid))
         for p in patches:
-            self.add(p)
+            self.add(p, self.own_edge, nests)
 
     def flush(self) -> None:
         """Every grid's minimum so far onto the tiles (the grids go on from there)."""
@@ -238,21 +285,24 @@ class MinSwath:
 
     def _put(self, b) -> None:
         import cupy as cp
-        a = cp.asnumpy(b["a"])[EDGE:-EDGE, EDGE:-EDGE]
-        if not a.size or not np.isfinite(a).any():
+        a = cp.asnumpy(b["a"])                                # (+inf where the edge was left out)
+        if not np.isfinite(a).any():
             return
         tiles = self.recent.setdefault(round(b["dx"], 3), {})
-        i0, j0 = b["i0"] + EDGE, b["j0"] + EDGE
+        i0, j0 = b["i0"], b["j0"]
         ny, nx = a.shape
         for tj in range(j0 // TILE, (j0 + ny - 1) // TILE + 1):
             for ti in range(i0 // TILE, (i0 + nx - 1) // TILE + 1):
                 a0, a1 = max(ti * TILE, i0), min((ti + 1) * TILE, i0 + nx)
                 b0, b1 = max(tj * TILE, j0), min((tj + 1) * TILE, j0 + ny)
+                part = a[b0 - j0:b1 - j0, a0 - i0:a1 - i0]
+                if not np.isfinite(part).any():
+                    continue
                 tile = tiles.get((ti, tj))
                 if tile is None:
                     tile = tiles[(ti, tj)] = np.full((TILE, TILE), np.inf, np.float32)
                 view = tile[b0 - tj * TILE:b1 - tj * TILE, a0 - ti * TILE:a1 - ti * TILE]
-                np.minimum(view, a[b0 - j0:b1 - j0, a0 - i0:a1 - i0], out=view)
+                np.minimum(view, part, out=view)
 
     def snapshot(self) -> dict:
         """{dx: {(ti, tj): tile}} now, its own copy (packed on another thread: pack)."""
@@ -285,25 +335,59 @@ def _sample(tiles: dict, dx: float, x, y) -> np.ndarray:
     return out
 
 
+def _onto(tiles: list, dc: float) -> dict:
+    """What a finer layer ([(x0, y0, side, values)]) has in each cell of a coarser spacing ``dc``: {(ti, tj): (the highest,
+    the area with a value in m2)}, on that spacing's tiles.  A pixel belongs to the cell its middle is in."""
+    out = {}
+    for x0, y0, side, a in tiles:
+        n, has = a.shape[0], np.isfinite(a)
+        mid = (np.arange(n) + 0.5) * side / n
+        i, j = (np.floor((c + mid) / dc).astype(np.int64) for c in (x0, y0))
+        ic, jc = (np.nonzero(np.diff(k, prepend=k[0] - 1))[0] for k in (i, j))          # where each cell begins
+        hi = np.maximum.reduceat(np.maximum.reduceat(np.where(has, a, -np.inf), ic, axis=1), jc, axis=0)
+        area = np.add.reduceat(np.add.reduceat(has.astype(np.float32), ic, axis=1), jc, axis=0) * (side / n) ** 2
+        ci, cj = i[ic], j[jc]
+        for tj in np.unique(cj // TILE):
+            for ti in np.unique(ci // TILE):
+                r, c = np.nonzero(cj // TILE == tj)[0], np.nonzero(ci // TILE == ti)[0]
+                high, cov = out.setdefault((int(ti), int(tj)), (np.full((TILE, TILE), -np.inf, np.float32),
+                                                                np.zeros((TILE, TILE), np.float32)))
+                at, pick = np.ix_(cj[r] - tj * TILE, ci[c] - ti * TILE), np.ix_(r, c)
+                high[at] = np.maximum(high[at], hi[pick])
+                cov[at] += area[pick]
+    return out
+
+
 def map_tiles(layers: dict) -> list:
     """The swath for the map: [(meta, float32 (n, n))], coarse grids first (finer ones are drawn over them).  Where a
     coarser grid had the lower value the finer tile is left empty, so what shows is the lowest of any grid, on a tile
-    whose ``dx`` is the spacing of the grid it came from."""
-    out = []
-    order = sorted(layers, reverse=True)
-    for k, dx in enumerate(order):
+    whose ``dx`` is the spacing of the grid it came from; a coarse cell that finer ones hide whole is left empty too
+    (their colours can be see-through)."""
+    out, finer = [], []                                       # finer: (its tiles as kept) of each finer spacing
+    order = sorted(layers)
+    for k, dx in enumerate(order):                            # finest first
         f = 1
         while dx * f < PACK_DX and f < TILE:
             f *= 2
-        n = TILE // f
-        for (ti, tj), a in sorted(layers[dx].items()):
-            a = a.reshape(n, f, n, f).min(axis=(1, 3)) if f > 1 else a.copy()
-            x0, y0, side = ti * TILE * dx, tj * TILE * dx, TILE * dx
-            mid = (np.arange(n) + 0.5) * side / n
-            for dc in order[:k]:
-                a[_sample(layers[dc], dc, x0 + mid, y0 + mid) < a] = np.inf
+        n, side = TILE // f, TILE * dx
+        kept = [(ti * side, tj * side, side, a.reshape(n, f, n, f).min(axis=(1, 3)) if f > 1 else a)
+                for (ti, tj), a in sorted(layers[dx].items())]
+        under = [_onto(q, dx) for q in finer] if f == 1 else []
+        mine = []
+        for (ti, tj), (x0, y0, _, a) in zip(sorted(layers[dx]), kept):
+            a, mid = a.copy(), (np.arange(n) + 0.5) * side / n
+            hide = np.zeros(a.shape, bool)
+            for dc in order[k + 1:]:
+                hide |= _sample(layers[dc], dc, x0 + mid, y0 + mid) < a
+            for u in under:
+                high, cov = u.get((ti, tj), (None, None))
+                if high is not None:
+                    hide |= (high <= a) & (cov >= COVERED * dx * dx)
+            a[hide] = np.inf
             if np.isfinite(a).any():
-                out.append(({"x0": x0, "y0": y0, "x1": x0 + side, "y1": y0 + side, "nx": n, "ny": n, "dx": dx}, a))
+                mine.append(({"x0": x0, "y0": y0, "x1": x0 + side, "y1": y0 + side, "nx": n, "ny": n, "dx": dx}, a))
+        finer.append(kept)
+        out = mine + out
     return out
 
 

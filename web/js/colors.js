@@ -67,6 +67,12 @@ const DEFAULT_PALETTES = {
     { v: 0.002, c: [240, 200, 160, 0] }, { v: 0.01, c: [245, 150, 60, 255] }, { v: 0.03, c: [230, 30, 30, 255] },
     { v: 0.06, c: [255, 120, 255, 255] }, { v: 0.1, c: [255, 255, 255, 255] }, { v: 0.25, c: [110, 255, 255, 255] },
   ] },
+  // the vorticity swath (products.VORT_S): evenly in asinh(value / stretch), so a mesocyclone and a tornado both show
+  vortmax: { units: '1/s', stretch: 0.005, marks: [0, 0.01, 0.03, 0.1, 0.3, 1], stops: [
+    { v: 0.002, c: [240, 200, 160, 0] }, { v: 0.005, c: [240, 190, 90, 170] }, { v: 0.01, c: [245, 150, 60, 255] },
+    { v: 0.03, c: [230, 30, 30, 255] }, { v: 0.1, c: [255, 120, 255, 255] }, { v: 0.3, c: [255, 255, 255, 255] },
+    { v: 1, c: [110, 255, 255, 255] },
+  ] },
   conv: { units: '1/s', stops: [
     { v: -0.04, c: [30, 90, 220, 230] }, { v: -0.01, c: [80, 170, 245, 160] }, { v: -0.0015, c: [180, 220, 250, 0] },
     { v: 0.0015, c: [250, 220, 180, 0] }, { v: 0.006, c: [250, 190, 50, 190] }, { v: 0.015, c: [245, 115, 30, 240] },
@@ -172,7 +178,7 @@ function setOwCustom(hi) {
 // which default palette each product uses
 const PRODUCT_PALETTE = {
   cref: 'dbz', ref1km: 'dbz', reflow: 'dbz', REF: 'dbz', VEL: 'vel', SRV: 'vel', SW: 'sw', ZDR: 'zdr', RHO: 'cc',
-  thp: 'thp', pprime: 'pprime', wmax: 'w', uh25: 'uh', wspd: 'wspd', vort: 'vort', conv: 'conv', rain: 'rain', uhtrack: 'uh', windtrack: 'wspd',
+  thp: 'thp', pprime: 'pprime', wmax: 'w', uh25: 'uh', wspd: 'wspd', vort: 'vort', conv: 'conv', rain: 'rain', uhtrack: 'uh', windtrack: 'wspd', vorttrack: 'vortmax',
   ir: 'ir', sst: 'sst', slp: 'slp', vis: 'vis', snow: 'snow', wind10: 'hwind', efswath: 'ef',
   ow: 'ow', ow01: 'ow', ow03: 'ow', ow1km: 'ow', ow3km: 'ow', ow5km: 'ow', owtrack: 'owmin',
 };

@@ -22,7 +22,7 @@ const PRODUCT_FIELDS = [
     ['SRV', 'Storm-relative', 'Radar: storm-relative velocity'], ['ZDR', 'Diff. reflectivity', 'Radar: differential reflectivity'],
     ['RHO', 'Correlation', 'Radar: correlation coefficient'], ['SW', 'Spectrum width', 'Radar: spectrum width']]],
   ['Updraft helicity', [['uh25', '2–5 km', '2–5 km updraft helicity'], ['uhtrack', 'Storm tracks', 'Storm tracks (run-max UH)']]],
-  ['Vorticity', [['vort', 'Lowest', 'Lowest-level vorticity']]],
+  ['Vorticity', [['vort', 'Lowest', 'Lowest-level vorticity'], ['vorttrack', 'Swaths', 'Vorticity swaths (run-max, cyclonic)']]],
   ['Okubo-Weiss', [['ow', 'Lowest', 'Lowest-level Okubo-Weiss'], ['ow01', '0–1 km', '0–1 km minimum Okubo-Weiss'],
     ['ow03', '0–3 km', '0–3 km minimum Okubo-Weiss'], ['ow1km', '1 km', '1 km AGL Okubo-Weiss'], ['ow3km', '3 km', '3 km AGL Okubo-Weiss'],
     ['ow5km', '5 km', '5 km AGL Okubo-Weiss'], ['owtrack', 'Run min', 'Minimum Okubo-Weiss swath']]],
@@ -41,13 +41,17 @@ const RADAR_KEYS = PRODUCT_FIELDS.find(([name]) => name === 'Radar')[1].map(([ke
 // what a product shows, on hovering over the menu
 const OW_TIP = 'Compares horizontal deformation with vertical relative vorticity. Negative values indicate rotation-dominated flow. ' +
   'Positive values indicate deformation-dominated flow. Values depend on the grid spacing.';
+const SWATH_TIP = 'The highest value each place has had since the run began, drawn with the cells of the grid that had it: a nest or tornado zoom ' +
+  'leaves its track at its own spacing, and a finer grid gives stronger values. The pointer shows the grid spacing.';
 const PRODUCT_TIP = { ow: OW_TIP, ow01: OW_TIP + ' The lowest value of any level in the layer.', ow03: OW_TIP + ' The lowest value of any level in the layer.',
   ow1km: OW_TIP, ow3km: OW_TIP, ow5km: OW_TIP,
   owtrack: 'The lowest (most rotation-dominated) lowest-level Okubo-Weiss each place has had since the run began. Each grid at its own spacing: ' +
-    'a finer grid gives stronger values, and the pointer shows whose value it is. Not a tornado or damage track.' };
+    'a finer grid gives stronger values, and the pointer shows whose value it is. Not a tornado or damage track.',
+  uhtrack: SWATH_TIP, windtrack: SWATH_TIP,
+  vorttrack: 'The strongest cyclonic (positive; south of the equator, clockwise) vorticity at the lowest level each place has had. ' + SWATH_TIP };
 const LEGEND_RANGE = {
   dbz: [-10, 80, 10], vel: [-60, 60, 20], zdr: [-2, 6, 1], cc: [0.2, 1.05, 0.1], sw: [0, 20, 4], thp: [-12, 5, 3], pprime: [-20, 10, 5],
-  w: [0, 80, 10], uh: [0, 2000, 250], wspd: [0, 55, 10], vort: [-0.05, 0.25, 0.05], conv: [-0.04, 0.12, 0.02], rain: [0, 8, 1],
+  w: [0, 80, 10], uh: [0, 2000, 250], wspd: [0, 55, 10], vort: [-0.05, 0.25, 0.05], vortmax: [0, 2, 0.5], conv: [-0.04, 0.12, 0.02], rain: [0, 8, 1],
   ir: [-90, 40, 10], sst: [20, 32, 2], vis: [0, 16, 2], snow: [0, 60, 10], slp: [900, 1020, 20], hwind: [0, 75, 15], ef: [25, 100, 15],
 };
 
@@ -217,7 +221,14 @@ function applySetupToForm() {
   if (s.auto_zoom) { $('tornadoAuto').checked = !!s.auto_zoom.on; $('tornadoAutoSens').value = s.auto_zoom.sensitivity || 'normal';
                      $('tornadoAutoMax').value = String(s.auto_zoom.max || 1);
                      $('tornadoAutoBuild').checked = s.auto_zoom.build !== false;
-                     $('tornadoAutoFrom').value = s.auto_zoom.build_from || 'medium'; }
+                     $('tornadoAutoFrom').value = s.auto_zoom.build_from || 'medium';
+                     if (s.auto_zoom.on) {                 // (off: the tool keeps the detail chosen on this page)
+                       if (s.auto_zoom.detail) $('tornadoDetail').value = s.auto_zoom.detail;
+                       $('tornadoCore').value = s.auto_zoom.core ? String(Math.round(s.auto_zoom.core_dx || 20)) : 'off';
+                       if (!$('tornadoCore').value) $('tornadoCore').value = '20';
+                       if (s.auto_zoom.core_km) $('tornadoCoreKm').value = s.auto_zoom.core_km;
+                       showZoomBox(); }
+                     syncZoomMirror(); }
   $('lat0').value = s.map.lat0; $('lon0').value = s.map.lon0;
   $('startTime').value = s.start_time.replace('Z', '').slice(0, 16);
   $('grid').value = s.grid;
@@ -1191,6 +1202,7 @@ function showPollLinks(p) {
   $('pollUrl').textContent = loopback && p ? p.local : location.origin + '/poll/';
   $('placeUh').textContent = $('pollUrl').textContent + 'uhtrack.txt';
   $('placeWind').textContent = 'windtrack.txt';
+  $('placeVort').textContent = 'vorttrack.txt';
   $('placeWarn').textContent = $('pollUrl').textContent + 'warnings.txt';
   $('placeMetar').textContent = $('pollUrl').textContent + 'metars.txt';
   const el = $('pollLan'), share = (p && p.share) || {};
@@ -1649,9 +1661,9 @@ async function changeZoomDetail() {
   const all = (S.run && S.run.tornadoes) || (tz ? [tz] : []);
   if (!runActive() || !tz || all.every(z => z.detail === det)) return;
   const usual = ZOOM_BOX_USUAL;
-  if (!await pcConfirm(det, tz.size_km * usual[det] / usual[tz.detail])) { $('tornadoDetail').value = tz.detail; return; }
+  if (!await pcConfirm(det, tz.size_km * usual[det] / usual[tz.detail])) { $('tornadoDetail').value = tz.detail; syncZoomMirror(); return; }
   try { await api('/api/run/tornado/detail', { detail: det }); }
-  catch (e) { notify('Tornado zoom: ' + e.message); $('tornadoDetail').value = tz.detail; }
+  catch (e) { notify('Tornado zoom: ' + e.message); $('tornadoDetail').value = tz.detail; syncZoomMirror(); }
 }
 
 // the tornado zoom's vortex core as asked: off, ~10 or ~20 m, and its box (km)
@@ -1674,6 +1686,30 @@ async function sendAutoZoom() {
   if (!runActive()) return;
   try { await api('/api/run/tornado/auto', S.setup.auto_zoom); }
   catch (e) { notify('Auto zoom: ' + e.message); }
+}
+
+// the Domain panel's tornado zoom settings are the map tool's own, shown twice: each [data-mirror] control follows the
+// one it names, and a change goes through that one
+function syncZoomMirror() {
+  for (const m of document.querySelectorAll('[data-mirror]')) {
+    const o = $(m.dataset.mirror);
+    if (m === document.activeElement && m.type === 'number') continue;       // (being typed in)
+    if (m.type === 'checkbox') m.checked = o.checked; else m.value = o.value;
+  }
+  $('autoZoomRow').classList.toggle('hidden', !$('tornadoAuto').checked);
+}
+function initZoomMirror() {
+  for (const m of document.querySelectorAll('[data-mirror]')) {
+    const o = $(m.dataset.mirror);
+    if (m.tagName === 'SELECT') m.innerHTML = o.innerHTML;
+    m.addEventListener('change', () => {
+      if (m.type === 'checkbox') o.checked = m.checked; else o.value = m.value;
+      m.blur();
+      o.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    o.addEventListener('change', syncZoomMirror);
+  }
+  syncZoomMirror();
 }
 
 // a grid spacing in m for a label: whole metres from 10 m, two figures under (the pc grids: 6.2, 0.83)
@@ -1717,6 +1753,11 @@ function drawLegend(pal, fam, title = '') {
       }
     }
     for (const [q, s] of at) ticks.push(`<span style="left:${(q * 100).toFixed(1)}%">${s}</span>`);
+    $('legendTicks').innerHTML = ticks.join('');
+    return;
+  }
+  if (pal.marks) {
+    for (const v of pal.marks) ticks.push(`<span style="left:${(Colors.legendPlace(pal, lo, hi, v) * 100).toFixed(1)}%">${v}</span>`);
     $('legendTicks').innerHTML = ticks.join('');
     return;
   }
@@ -2853,17 +2894,19 @@ function valueAt(x, y) {
     for (const p of [...S.rasterInfo.patches].reverse()) {
       if (x < p.x0 || x >= p.x1 || y < p.y0 || y >= p.y1) continue;
       const i = Math.floor((x - p.x0) / (p.x1 - p.x0) * p.nx), j = Math.floor((y - p.y0) / (p.y1 - p.y0) * p.ny);
-      const c = p.codes[j * p.nx + i];
-      if (S.rasterInfo.header.asinh) {
-        // the swath's tiles lie over each other, a grid spacing each: where this one is empty, the one under it
-        if (!c) { if (S.rasterInfo.header.product === 'owtrack') continue; return 'no data'; }
+      const c = p.codes[j * p.nx + i], swath = ['owtrack', 'uhtrack', 'windtrack', 'vorttrack'].includes(S.rasterInfo.header.product);
+      // a swath's tiles lie over each other, a grid spacing each: where this one is empty, the one under it
+      if (!c && swath) continue;
+      if (S.rasterInfo.header.asinh && S.product !== 'vorttrack') {
+        if (!c) return 'no data';
         return Colors.owText(Colors.codeValue(c, S.rasterInfo.scale, S.rasterInfo.offset, S.rasterInfo.header.asinh),
           p.dx || (p.x1 - p.x0) / p.nx * 1000);
       }
       const units = S.rasterInfo.header.codec[2];
       if (!c) return 'no data';
-      const v = Colors.codeValue(c, S.rasterInfo.scale, S.rasterInfo.offset);
-      return `${(S.product === 'rain' ? Colors.rainMm(v) : v).toFixed(['vort', 'conv'].includes(S.product) ? 4 : 1)} ${units}`;
+      const v = Colors.codeValue(c, S.rasterInfo.scale, S.rasterInfo.offset, S.rasterInfo.header.asinh);
+      return `${(S.product === 'rain' ? Colors.rainMm(v) : v).toFixed(['vort', 'conv', 'vorttrack'].includes(S.product) ? 4 : 1)} ${units}` +
+        (swath ? `\n${fmtM(p.dx)} m grid` : '');
     }
   }
   return null;
@@ -3326,6 +3369,7 @@ function bindUI() {
   showZoomBox();
   $('tornadoAuto').onchange = $('tornadoAutoSens').onchange = $('tornadoAutoMax').onchange = sendAutoZoom;
   $('tornadoAutoBuild').onchange = $('tornadoAutoFrom').onchange = sendAutoZoom;
+  initZoomMirror();
   for (const id of ['stOn', 'stSpeed', 'stMaxDetail', 'stMinDetail', 'stStorms', 'stRegrid']) $(id).onchange = sendSpeedTarget;
   $('rtOn').onchange = sendRealtime;
   $('profileRun').onclick = async () => {
