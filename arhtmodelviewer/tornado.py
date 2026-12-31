@@ -447,8 +447,9 @@ class TornadoZoom:
     # ---------------------------------------------------------------- the chain
     def _pin(self, x: float, y: float) -> None:
         self.x, self.y = x, y
-        for lvl in self.chain:
+        for lvl, inner in zip(self.chain, self.chain[1:] + [None]):
             lvl.pins[self.pin] = (x, y)
+            lvl.pin_next[self.pin] = inner
         if self.eng.nests is not None:
             self.eng.nests.manage_pins()
         lvl = self.core                           # the vortex core kept inside the finest level as that moves
@@ -480,13 +481,14 @@ class TornadoZoom:
         """The chain's pinned patches, finest first, then the run's patches."""
         out = []
         for lvl in reversed(self.chain):
-            out += [n.patch for n in lvl.items if n.pin == self.pin]
+            out += [n.patch for n in lvl.items if n.pin == self.pin or lvl.shares.get(self.pin) == n.id]
         return out + list(self.eng.patches)
 
     def clear(self) -> None:
         self._core_remove(None)
         for lvl in self.chain:
             lvl.pins.pop(self.pin, None)
+            lvl.pin_next.pop(self.pin, None)
         for lvl in reversed(self.created):
             lvl.clear("the tornado zoom was removed")
         if self.created:

@@ -54,7 +54,8 @@ class ZoomTakesNest(unittest.TestCase):
         lv = nest.Nests.__new__(nest.Nests)
         lv.engine, lv.parent, lv.ratio, lv.size_km, lv.max_nests = self.eng, parent, ratio, km, 1
         lv.base = N(grid=N(dx=dx))
-        lv.level, lv.items, lv.inner, lv.pins, lv.owner = 1 if parent is None else 2, [], None, {}, None
+        lv.pin_next, lv.shares, lv._split = {}, {}, None
+        lv.level, lv.items, lv.inner, lv.pins, lv.owner = 1 if parent is None else parent.level + 1, [], None, {}, None
         lv.replace_pin, lv._next_place, lv.before_step = nest.REPLACE_PIN, 0.0, None
         return lv
 
@@ -136,6 +137,43 @@ class ZoomTakesNest(unittest.TestCase):
         self.assertEqual({a.id, b.id, c.id, d.id}, set(self.ids()))   # each storm keeps its own
         self.assertEqual((a.pin, c.pin, d.pin), (None, "tornado", "tornado"))
         self.assertEqual((a.track_id, b.pin), (7, None))
+
+    def two(self, ax, ay, bx, by):
+        """Two zooms of 6 km at 62.5 m, each with its own finest level."""
+        if not hasattr(self, "fine"):
+            self.fine = {k: self.level(self.inner, 2, 6.0, 125.0) for k in ("tornado", "tornado#2")}
+            self.inner.inner = nest.Siblings(list(self.fine.values()))
+        for k, x, y in (("tornado", ax, ay), ("tornado#2", bx, by)):
+            for lv, nxt in ((self.outer, self.inner), (self.inner, self.fine[k]), (self.fine[k], None)):
+                lv.pins[k], lv.pin_next[k] = (x, y), nxt
+        self.outer.manage_pins()
+        self.outer.manage_pins()                  # (as the zooms' next look does: a nest is shared once its inner one fits)
+        return len(self.outer.items), len(self.inner.items), [len(v.items) for v in self.fine.values()]
+
+    def test_two_zooms_share_the_outer_nest(self):
+        self.assertEqual(self.two(60e3, 60e3, 62e3, 64e3), (1, 2, [1, 1]))      # (too far apart for one 125 m nest)
+        first, fine2 = self.outer.items[0].id, self.fine["tornado#2"].items[0].id
+        self.assertEqual(self.outer.shares, {"tornado#2": first})
+        self.assertEqual(self.two(60e3, 60e3, 60.5e3, 60.5e3), (1, 1, [1, 1]))  # nearly on each other: that too
+        self.assertEqual(self.two(60e3, 60e3, 75e3, 75e3), (2, 2, [1, 1]))      # apart: each its own again
+        self.assertEqual(self.outer.shares, {})
+        self.assertEqual(self.fine["tornado#2"].items[0].id, fine2)             # (its finest nest carried on throughout)
+        self.assertEqual(self.two(60e3, 60e3, 62e3, 64e3), (1, 2, [1, 1]))
+
+    def test_the_first_of_two_zooms_removed(self):
+        self.two(60e3, 60e3, 62e3, 64e3)
+        first, fine2 = self.outer.items[0], self.fine["tornado#2"].items[0].id
+        for lv in (self.outer, self.inner, self.fine["tornado"]):
+            lv.pins.pop("tornado")
+        self.outer.manage_pins()
+        self.assertEqual([(n.id, n.pin) for n in self.outer.items], [(first.id, "tornado#2")])
+        self.assertEqual([n.id for n in self.fine["tornado#2"].items], [fine2])
+        self.assertEqual(len(self.fine["tornado"].items), 0)
+
+    def test_two_zooms_on_a_storm_with_nests(self):
+        a, b = self.storm(7, 60e3, 60e3)
+        self.assertEqual(self.two(60e3, 60e3, 62e3, 64e3), (1, 2, [1, 1]))
+        self.assertEqual((a.pin, b.pin), ("tornado", "tornado"))
 
     def test_added_by_hand_is_not_dropped_later(self):
         self.zoom(60e3, 60e3)

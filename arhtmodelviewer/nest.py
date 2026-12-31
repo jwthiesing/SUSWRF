@@ -890,6 +890,38 @@ def iter_levels(node):
     yield from iter_levels(node.inner)
 
 
+def sync_overlaps(eng) -> None:
+    """The air that nests of one spacing share (two tornado zooms' boxes side by side, a zoom's levels beside a storm's
+    nests) made one after every step of the run, as the patches' is (overlap.py): each shared cell is, in every nest
+    over it, the one of the nest it is deepest inside.  Each simulated it on its own before: their storms drifted
+    apart, and the map and the radar, which go from one nest to the other halfway, had a seam there."""
+    from .overlap import Overlaps
+    groups = {}
+    for lvl in iter_levels(eng.nests):
+        for n in lvl.items:
+            host = lvl._parent_of(n.parent_rect())
+            if host is not None:                       # (one outside its parent was not stepped: moved or dropped next)
+                key = (round(float(lvl.env.grid.dx), 3), len(lvl.env.z_h))
+                groups.setdefault(key, []).append((n, host))
+    store = eng.__dict__.setdefault("_nest_ovl", {})
+    for key in [k for k in store if len(groups.get(k, ())) < 2]:
+        del store[key]                                 # (it holds their patches)
+    inside = [(n.parent_rect().expanded(PARENT_MARGIN), host) for g in groups.values() for n, host in g]
+    for key, g in groups.items():
+        if len(g) < 2:
+            continue
+        ps = [n.patch for n, _ in g]
+        o = store.get(key) or store.setdefault(key, Overlaps())
+        if any(q not in ps for a, b, *_ in o.pairs for q in (a, b)):
+            o.key = None                               # (a nest built again on the same cells)
+        had = bool(o.pairs)
+        if o.refresh(ps, [(r, h) for r, h in inside if h in ps]):
+            o.sync()
+            if not had:
+                eng.note("nest", "nests overlapping (" + ", ".join(f"{a.id}/{b.id}" for a, b, *_ in o.pairs) +
+                                 f", {key[0]:.3g} m): their shared air is exchanged every step")
+
+
 class Nests:
     """The engine's nests: placement, the per-step FORCE / sub-steps / FEEDBACK, radar holes."""
 
@@ -918,6 +950,9 @@ class Nests:
         # points a nest of this level is kept centred on (key -> ground x, y m), besides (and not counted in)
         # the max_nests placed on storms: the tornado zoom's (tornado.py)
         self.pins: dict = {}
+        self.pin_next: dict = {}              # a tornado zoom's pin -> its next level in, if any (_holder)
+        self.shares: dict = {}                # a tornado zoom's pin -> the id of the other zoom's nest it goes in
+        self._split = None                    # the nest a zoom's own is made beside, for _new_patch
         self.owner = None                     # the tornado zoom whose own chain this level is (tornado.py), or None
 
     def _parents(self) -> list:
@@ -1201,6 +1236,8 @@ class Nests:
             held.put(p.state, nest_rect)
         elif old is not None:                             # what the nest already resolved stays
             _copy_carried(list(_carried_arrays(old.patch.state)), old.patch.rect, p.state, nest_rect)
+        elif self._split is not None and not seeds:       # (a zoom's own again, after sharing that one)
+            _copy_carried(list(_carried_arrays(self._split.patch.state)), self._split.patch.rect, p.state, nest_rect)
         update_diagnostics(p.state)
         p.state.elapsed_seconds = eng.t
         p.created_at = eng.t
@@ -1346,6 +1383,47 @@ class Nests:
         n = max(self._followers(), key=lambda m: _share(m.parent_rect(), pr), default=None)
         return n if n is not None and _share(n.parent_rect(), pr) >= COVERED else None
 
+    def _holder(self, key) -> "Nest | None":
+        """The nest of another tornado zoom (one put on before) that zoom ``key``'s next level fits in: near each
+        other they share it instead of simulating the same storm twice.  Shared already: as long as it fits; not yet:
+        with a tenth of that level's side to spare, so it does not come and go."""
+        nxt = self.pin_next.get(key)
+        if nxt is None:
+            return None
+        pr = nxt._parent_rect_at(*self.pins[key])
+        earlier = []
+        for k in self.pins:
+            if k == key:
+                break
+            earlier.append(k)
+        for p in self.items:
+            if p.pin not in earlier or not str(p.pin).startswith("tornado"):
+                continue
+            slack = 0 if self.shares.get(key) == p.id else -(-pr.nx // 10)
+            if not p.patch.rect.contains(pr.expanded(PARENT_MARGIN + slack)):
+                continue
+            m = next((m for m in nxt.items if m.pin == key), None)       # (its next nest as it is now, too)
+            if m is None or p.patch.rect.contains(m.parent_rect().expanded(PARENT_MARGIN)):
+                return p
+        return None
+
+    def _share_nest(self, key, n: "Nest | None", p: "Nest") -> None:
+        """Zoom ``key`` in the other zoom's nest ``p`` from now on; its own on this level (``n``), if any, goes."""
+        if self.shares.get(key) != p.id:
+            self.shares[key] = p.id
+            self.engine.note("nest", f"nest {p.id}: shared by two tornado zooms (both fit in it)")
+        if n is not None:
+            p.adopted, p.hand = p.adopted or n.adopted, p.hand or n.hand
+            self._inner_to(n, p)
+            self.drop(n, f"nest {p.id} holds its zoom's too")
+
+    def _inner_to(self, n: Nest, p: Nest) -> None:
+        """The storm nest inside ``n``, about to go, is ``p``'s now (unless that has one)."""
+        for lvl in iter_levels(self.inner):
+            if lvl.parent is self and not any(m.track_id == p.id for m in lvl._followers()):
+                for m in [m for m in lvl._followers() if m.track_id == n.id][:1]:
+                    m.track_id = p.id
+
     def _hand_back(self, n: Nest) -> None:
         """A nest its tornado zoom no longer holds, taken from a storm: that storm's nest again, with all it resolved."""
         n.pin, n.adopted, n.lost_since, n.hold_until = None, False, None, -math.inf
@@ -1370,10 +1448,7 @@ class Nests:
             if p is None:
                 continue
             p.adopted = True
-            for lvl in iter_levels(self.inner):               # its inner nest is the zoom nest's now (or goes with it)
-                if lvl.parent is self and not any(m.track_id == p.id for m in lvl._followers()):
-                    for m in [m for m in lvl._followers() if m.track_id == n.id][:1]:
-                        m.track_id = p.id
+            self._inner_to(n, p)
             self.drop(n, f"nest {p.id}, the tornado zoom's, covers it")
 
     def _followers(self) -> list:
@@ -1458,13 +1533,23 @@ class Nests:
         """A nest centred on every pin of this level (re-placed when its parent moved off it or the pin is
         REPLACE_PIN of its side off, keeping resolved fields via old=n); a pinned nest whose pin is gone is dropped."""
         for n in [n for n in self.items if n.pin is not None and n.pin not in self.pins]:
-            if n.adopted:
+            heir = next((k for k in self.pins if self.shares.get(k) == n.id), None)
+            if heir is not None:                   # its zoom went, another one is in it too: that one's now
+                n.pin = heir
+                self.shares.pop(heir)
+            elif n.adopted:
                 self._hand_back(n)
             else:
                 self.drop(n, f"{_pin_label(n.pin)}: no longer there")
         side = self._side_cells() * self.base.grid.dx
+        self.shares = {k: v for k, v in self.shares.items() if k in self.pins}
         for key, (x, y) in list(self.pins.items()):
             n = next((m for m in self.items if m.pin == key), None)
+            p = self._holder(key)
+            if p is not None:
+                self._share_nest(key, n, p)
+                continue
+            was = self.shares.pop(key, None)
             want = self._parent_rect_at(x, y)
             # a zoom put (or gone) where a storm nest already is takes that one over, with all it resolved, instead of
             # running a second one on the same storm
@@ -1479,7 +1564,11 @@ class Nests:
                     n = got
                     self.engine.note("nest", f"nest {n.id}: the tornado zoom's now, in place of a second one there")
             if n is None:
-                self.place(want, None, pin=key)
+                self._split = next((m for m in self.items if m.id == was), None)
+                try:
+                    self.place(want, None, pin=key)
+                finally:
+                    self._split = None
                 continue
             d = n.patch.to_json()
             outside = self._parent_of(n.parent_rect()) is None

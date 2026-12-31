@@ -178,6 +178,8 @@ STORM_MERGE_OVERLAP = 0.6      # storm-sized patches that overlap get merged onl
                                # the smaller one (else they stay overlapping, overlap.py)
 STORM_RETIRE = 900.0
 MAX_ZOOMS = 6           # tornado zooms at once (Engine.tornado_box add): each its own nests on the shared levels
+ZOOM_SAME = 0.8              # of each of two zooms' boxes under the other: one vortex, one zoom (_merge_zooms)
+ZOOM_SAME_FOR = 60.0         # s of model time, for that long
 CELL_BYTES = 600.0      # GPU bytes per patch cell: Morrison + TKE + scratch + one radar's fields, measured
                         # 555 in big 1 km patches, more in small ones (2026-10-22; was 450, the model alone)
 
@@ -954,6 +956,37 @@ class Engine:
             raise ValueError(f"no tornado zoom #{zid}")
         z.clear()
         self.zooms.remove(z)
+
+    def _merge_zooms(self) -> None:
+        """Two tornado zooms whose boxes have almost totally covered each other (ZOOM_SAME of each) for ZOOM_SAME_FOR s
+        are on the same vortex: one is taken off.  The one with a vortex core stays, else the finer one, else the one
+        put on by hand, else the older.  (Zooms held on two vortices near each other cover less of each other.)"""
+        from .nest import _share
+        auto = getattr(self, "auto_zooms", None)
+        auto = auto() if auto is not None else {}
+        was, now = getattr(self, "_zooms_same", {}), {}
+        zs = [(z, z.finest()) for z in self.zooms]
+        for i, (a, pa) in enumerate(zs):
+            for b, pb in zs[i + 1:]:
+                if pa is None or pb is None:
+                    continue
+                qa, qb = (Rect(*(int(round(d[k])) for k in ("x0", "y0")), int(round(d["x1"] - d["x0"])),
+                               int(round(d["y1"] - d["y0"]))) for d in (pa.to_json(), pb.to_json()))    # (m)
+                if min(_share(qa, qb), _share(qb, qa)) < ZOOM_SAME:
+                    continue
+                t0 = now[(a.id, b.id)] = was.get((a.id, b.id), self.t)
+                if self.t - t0 < ZOOM_SAME_FOR:
+                    continue
+                keep, gone = sorted((a, b), key=lambda z: (z.core is None, round(float(z.chain[-1].env.grid.dx), 3),
+                                                           z.id in auto, z.id))
+                if gone.id not in auto:
+                    auto.pop(keep.id, None)       # (yours went into the auto zoom's: that one is yours now)
+                self._zooms_same = {}
+                self.tornado_clear(gone.id)
+                self.note("nest", f"tornado zooms #{keep.id} and #{gone.id} were on the same vortex: merged into "
+                                  f"#{keep.id} ({keep.chain[-1].env.grid.dx:.3g} m)")
+                return                            # (any other pair at the next step)
+        self._zooms_same = now
 
     def tornado_box_size(self, size_km: float, zid: int) -> float:
         """Tornado zoom ``zid``'s box picked by hand (TornadoZoom.set_box): resized now, its ceiling from now on."""
@@ -3431,6 +3464,9 @@ class Engine:
         if self.nests and self.nests.items:
             self.nests.step(self.t, self.dt, self._nest_substep)
             PROF.lap("step/nests (refinement and tornado zooms, all levels)")
+            from .nest import sync_overlaps
+            sync_overlaps(self)
+            PROF.lap("step/nests: the air overlapping ones share")
         if shared:
             self._ovl.sync()
         for z in self.zooms:
@@ -3446,6 +3482,8 @@ class Engine:
         for z in list(self.zooms):
             if self.t >= z.next_follow:
                 z.follow()
+        if len(self.zooms) > 1:
+            self._merge_zooms()
         PROF.lap("step/tornado zooms following: their nests moved onto the vortex")
         if self.nstep % self.opt.watchdog_every == 0:
             self._read_checks()

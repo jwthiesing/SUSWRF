@@ -971,6 +971,7 @@ class Simulation:
         self.engine.substep_cb = self._ow_add        # the nests' winds into the Okubo-Weiss swath, every sub-step
         self.engine.yield_cb = self._yield_lock      # the page's requests in between the nests' sub-steps
         self.engine.yield_wanted = self._yield_wanted  # (and whether there are any: the overlapped zooms wait for it)
+        self.engine.auto_zooms = lambda: self._az_zooms   # (which zooms are the auto zoom's: Engine._merge_zooms)
         self.engine.overlap_nests = bool((s.get("engine") or {}).get("overlap_nests", False))
         if auto_note:
             self.engine.note("speed", auto_note)
