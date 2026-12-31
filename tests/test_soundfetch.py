@@ -206,6 +206,21 @@ class Stations(unittest.TestCase):
         self.assertTrue(all(F._ID.fullmatch(x["id"]) for x in s))
         self.assertTrue(any(x["id"] == "KOKC" for x in F.stations("hrrr", 35.4, -97.6)[:5]))
 
+    def test_balloon_sites_are_where_their_radars_are(self):
+        """Iowa State's table had Omaha, Reno and others up to 140 km off (data/upperair/SOURCES.md)."""
+        import csv
+        from arhtmodelviewer import PROJECT
+        with open(PROJECT / "data" / "radars.csv", newline="") as f:
+            radars = {r["icao"]: (float(r["lat"]), float(r["lon"])) for r in csv.DictReader(f)}
+        seen = 0
+        for s in F.balloon_sites():
+            if s["id"] in radars:
+                lat, lon = radars[s["id"]]
+                km = np.hypot((s["lat"] - lat) * 111.2, (s["lon"] - lon) * 111.2 * np.cos(np.radians(lat)))
+                self.assertLess(km, 20, s["id"])
+                seen += 1
+        self.assertGreater(seen, 20)
+
     def test_only_sites_with_that_model(self):
         n = {m: {x["id"] for x in F.stations(m, 35.2, -97.4)} for m in F.MODELS}
         self.assertTrue(all(1400 < len(v) < 1600 for v in n.values()), {m: len(v) for m, v in n.items()})
