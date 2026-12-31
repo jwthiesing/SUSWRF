@@ -3282,7 +3282,6 @@ function bindUI() {
   $('showWarnings').onchange = () => map.redraw();
   $('showChasers').onchange = () => { if (!$('showChasers').checked) { S.chasers.list = []; S.chasers.follow = null; } map.redraw(); pollChasers(); };
   $('showStarts').onchange = () => map.redraw();
-  // a TDWR's velocities come folded (its Nyquist is ~20 m/s): dealiasing off by default for one
   // the world radars into GR2Analyst's own site list (gr2sites.py): one Windows permission prompt
   const gr2Note = d => { $('gr2SitesNote').textContent = !d.found ? 'GR2Analyst was not found on this PC.'
     : d.missing ? `${d.missing} of ${d.world} world radars are not in GR2Analyst's site list yet.`
@@ -3299,7 +3298,7 @@ function bindUI() {
     try { gr2Note(await getJSON('/api/gr2/sites', { install: true })); }
     catch (e) { $('gr2SitesNote').textContent = 'Could not add them: ' + e.message; }
   };
-  $('radarKind').onchange = () => { $('radarDealias').checked = $('radarKind').value !== '3'; radarEraUI(); map.redraw(); };
+  $('radarKind').onchange = () => { radarEraUI(); map.redraw(); };
   $('radarEra').onchange = radarEraUI;
   radarEraUI();
   $('rpSlider').oninput = () => { S.live = false; $('rpLive').classList.remove('on'); S.frameIdx = +$('rpSlider').value; showFrame(); };

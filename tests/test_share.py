@@ -94,6 +94,17 @@ class Switch(unittest.TestCase):
         self.assertEqual((s.state()["on"], s.state()["forced"], self.made), (True, True, {}))
 
 
+class Velocities(unittest.TestCase):
+    def test_no_radar_folds_unless_asked(self):
+        from arhtmodelviewer import geo, sim
+        run = types.SimpleNamespace(sounding=types.SimpleNamespace(zsfc=360.0), proj=geo.Lambert(35.3, -97.5), engine=None, radars=[],
+                                    settings={}, display_radar=None, RADAR_KEYS=sim.Simulation.RADAR_KEYS)
+        for icao, kind in (("KTLX", "wsr88d"), ("TOKC", "tdwr")):
+            for asked, folds in (({}, False), ({"dealias": True}, False), ({"dealias": False}, True)):
+                sim.Simulation._add_radar(run, dict(icao=icao, kind=kind, lat=35.3, lon=-97.5, **asked))
+                self.assertEqual((run.radars[-1].kind, run.radars[-1].alias), (kind, folds))
+
+
 class Plots(unittest.TestCase):
     def net(self, times=(600.0, 1200.0)):
         S = metars.stations()

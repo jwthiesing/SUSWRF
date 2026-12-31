@@ -1723,8 +1723,7 @@ class Simulation:
         lon = float(kw.get("lon", site["lon"] if site else self.proj.lon0))
         # the old "alias" key (folded velocities, on by default) is ignored: dealiased is the
         # default now, and 2.5-minute volumes
-        # a TDWR (site type 3): C band, its own scans; its velocities folded at its low Nyquist by default,
-        # as real TDWR data comes
+        # a TDWR (site type 3): C band, its own scans; dealiased too, unless asked for as it really comes
         tdwr = (site is not None and site.get("type") == 3) or kw.get("kind") == "tdwr"
         # an international site (data/radars.csv type 4 = S band, run as a WSR-88D; 5 = C band)
         cband = not tdwr and ((site is not None and site.get("type") == 5) or kw.get("kind") == "cband")
@@ -1734,7 +1733,7 @@ class Simulation:
                      elev_m=float(self.sounding.zsfc) + 20.0,
                      kind="tdwr" if tdwr else "cband" if cband else "legacy" if legacy else "wsr88d",
                      vcp=int(kw.get("vcp", 11 if legacy else 212)), sails=int(kw.get("sails", 1)),
-                     alias=not bool(kw.get("dealias", not tdwr)), volume_s=60.0 * float(kw.get("volume_min", 2.5)),
+                     alias=not bool(kw.get("dealias", True)), volume_s=60.0 * float(kw.get("volume_min", 2.5)),
                      floor_dbz=float(kw.get("floor", -5.0)), noise=bool(kw.get("noise", True)),
                      clear_air=max(0.0, min(3.0, float(kw.get("clear_air", 1.0)))),
                      export=bool(kw.get("export", True)))
