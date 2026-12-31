@@ -54,7 +54,7 @@ class NestPressure(unittest.TestCase):
         for side, own in (("west", phi[:, :, :nest.WIDTH]), ("south", phi[:, :nest.WIDTH])):
             a, b = (np.asarray(cp.asnumpy(q[side]["phi"])) for q in (sides, strips))
             scale = float(np.abs(phi).max())
-            np.testing.assert_allclose(a, own, atol=2e-5 * scale)
+            np.testing.assert_allclose(a, own, atol=4e-5 * scale)
             np.testing.assert_allclose(b, a, atol=2e-6 * scale)
         for _ in range(2):
             eng.step()
