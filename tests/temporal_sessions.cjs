@@ -2,6 +2,7 @@
 const fs = require('node:fs'), path = require('node:path'), { spawn, spawnSync } = require('node:child_process');
 const opt = JSON.parse(process.argv[2]), T0 = Date.now(), procs = [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const kill = p => (process.platform === 'win32' ? spawnSync('taskkill', ['/T', '/F', '/PID', String(p.pid)], { stdio: 'ignore' }) : p.kill('SIGKILL'));
 const log = (...a) => console.log(((Date.now() - T0) / 1000).toFixed(1).padStart(6), ...a);
 const report = { scenario: opt.scenario, run: opt.run, temporal: opt.temporal, started: new Date().toISOString(), steps: [] };
 const step = (name, d) => { report.steps.push({ name, s: +((Date.now() - T0) / 1000).toFixed(1), ...d }); log(name, JSON.stringify(d).slice(0, 1500)); };
@@ -20,8 +21,8 @@ class Player {
     const prof = path.join(opt.profiles, this.name); fs.mkdirSync(prof, { recursive: true });
     let list = null;
     for (let go = 0; go < 3 && !list; go++) {     // (Edge does not always open its port the first time)
-    if (go) { log(this.name, 'browser started again'); spawnSync('taskkill', ['/T', '/F', '/PID', String(this.proc.pid)], { stdio: 'ignore' }); await sleep(1500); }
-    this.proc = spawn(opt.browser, ['--headless', '--edge-skip-compat-layer-relaunch', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', '--disable-sync', '--disable-component-update', '--disable-features=msEntityExtraction,EntityExtraction,msEdgeEntityExtraction',
+    if (go) { log(this.name, 'browser started again'); kill(this.proc); await sleep(1500); }
+    this.proc = spawn(opt.browser, [...(process.platform === 'darwin' ? ['--headless=new', '--use-angle=metal', '--use-mock-keychain'] : ['--headless']), '--edge-skip-compat-layer-relaunch', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', '--disable-sync', '--disable-component-update', '--disable-features=msEntityExtraction,EntityExtraction,msEdgeEntityExtraction',
       '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
       '--enable-precise-memory-info', '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1', `--window-size=${size}`, `--remote-debugging-port=${this.port}`, '--remote-debugging-address=127.0.0.1',
       '--remote-allow-origins=*', `--user-data-dir=${prof}`, 'about:blank'], { stdio: 'ignore' });
@@ -70,6 +71,7 @@ class Player {
   press(code, key = '') { return this.eval(`window.dispatchEvent(new KeyboardEvent('keydown',{code:'${code}',key:'${key}',bubbles:true})),window.dispatchEvent(new KeyboardEvent('keyup',{code:'${code}',key:'${key}',bubbles:true})),1`); }
   resets(clear = true) { return this.eval(`(()=>{const r=__ts.resets.filter(x=>!x.after);${clear ? '__ts.resets=[];' : ''}return r})()`); }
   async gpuMB() {                                  // this browser's GPU process: dedicated video memory (Windows counter)
+    if (process.platform !== 'win32') return null;
     const p = (await this.b.send('SystemInfo.getProcessInfo')).processInfo.find(x => x.type === 'GPU'); if (!p) return null;
     const r = spawnSync('powershell', ['-NoProfile', '-Command', `(Get-Counter '\\GPU Process Memory(pid_${p.id}_*)\\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object CookedValue -Sum | % Sum`], { encoding: 'utf8' });
     return +(+r.stdout.trim() / 1048576).toFixed(1);
@@ -269,6 +271,6 @@ Object.assign(scenarios, require('./temporal_sessions_life.cjs')({ Player, sleep
   try { await scenarios[opt.scenario](); } catch (e) { rc = 1; report.error = String(e.stack || e); log('FAILED', report.error); }
   report.seconds = (Date.now() - T0) / 1000;
   fs.writeFileSync(path.join(opt.out, `${opt.scenario}.json`), JSON.stringify(report, null, 1));
-  for (const p of procs) spawnSync('taskkill', ['/T', '/F', '/PID', String(p.pid)], { stdio: 'ignore' });
+  for (const p of procs) kill(p);
   process.exit(rc);
 })();

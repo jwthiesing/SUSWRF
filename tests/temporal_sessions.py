@@ -19,7 +19,7 @@ ap.add_argument('--out', required=True)
 ap.add_argument('--temporal', default='balanced')
 ap.add_argument('--minutes', type=float, default=8)
 ap.add_argument('--timeout', type=float, default=150)
-ap.add_argument('--browser', default='C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')
+ap.add_argument('--browser', default='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' if sys.platform == 'darwin' else 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')
 a = ap.parse_args()
 sys.path.insert(0, str(pathlib.Path(a.root).resolve()))
 from arhtmodelviewer import server, chaserec
@@ -59,6 +59,6 @@ if __name__ == '__main__':
     p = subprocess.Popen(['node', str(HERE / 'temporal_sessions.cjs'), json.dumps(opt)])
     try: rc = p.wait(timeout=a.timeout)
     except subprocess.TimeoutExpired:
-        subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True); rc = 124; print('TIMEOUT', flush=True)
+        p.terminate() if sys.platform != 'win32' else subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True); rc = 124; print('TIMEOUT', flush=True)
     srv.shutdown(); srv.server_close(); server._players.close()
     sys.exit(rc)

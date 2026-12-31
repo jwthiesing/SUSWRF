@@ -3,6 +3,7 @@
 const fs = require('node:fs'), path = require('node:path'), { spawn, spawnSync } = require('node:child_process');
 const opt = JSON.parse(process.argv[2]), T0 = Date.now(), procs = [], results = [], only = opt.only ? opt.only.split(',') : null;
 const sleep = ms => new Promise(r => setTimeout(r, ms)), log = (...a) => console.log(((Date.now() - T0) / 1000).toFixed(1).padStart(6), ...a);
+const kill = p => (process.platform === 'win32' ? spawnSync('taskkill', ['/T', '/F', '/PID', String(p.pid)], { stdio: 'ignore' }) : p.kill('SIGKILL'));
 const check = (name, ok, d) => { results.push({ name, ok: !!ok, ...d }); log(ok ? 'PASS' : 'FAIL', name, JSON.stringify(d || {})); };
 
 // in the page.  wall: ms on this PC's own clock (both pages run on it): the true start, whatever each page thinks the host's clock is
@@ -31,7 +32,7 @@ class Player {
   constructor(name, port) { this.name = name; this.port = port; this.exc = []; }
   async open(url, vis = {}) {
     const prof = path.join(opt.profiles, this.name); fs.mkdirSync(prof, { recursive: true });
-    this.proc = spawn(opt.browser, ['--headless', '--edge-skip-compat-layer-relaunch', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', '--disable-sync', '--disable-component-update',
+    this.proc = spawn(opt.browser, [...(process.platform === 'darwin' ? ['--headless=new', '--use-angle=metal', '--use-mock-keychain'] : ['--headless']), '--edge-skip-compat-layer-relaunch', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', '--disable-sync', '--disable-component-update',
       '--disable-features=msEntityExtraction,EntityExtraction,msEdgeEntityExtraction', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
       `--host-resolver-rules=MAP ${opt.friend} 127.0.0.1, MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`, '--window-size=960,540', `--remote-debugging-port=${this.port}`, '--remote-debugging-address=127.0.0.1', '--remote-allow-origins=*', `--user-data-dir=${prof}`, 'about:blank'], { stdio: 'ignore' });
     procs.push(this.proc);
@@ -147,6 +148,6 @@ class Player {
   polling = false; if (results.some(r => !r.ok)) rc = 1;
   fs.writeFileSync(path.join(opt.out, 'shared.json'), JSON.stringify({ seconds: (Date.now() - T0) / 1000, results, truth: truth.size }, null, 1));
   log(`shared_lightning: ${results.filter(r => r.ok).length} passed, ${results.filter(r => !r.ok).length} failed`);
-  for (const p of procs) spawnSync('taskkill', ['/T', '/F', '/PID', String(p.pid)], { stdio: 'ignore' });
+  for (const p of procs) kill(p);
   process.exit(rc);
 })();

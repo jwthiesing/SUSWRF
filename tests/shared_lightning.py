@@ -135,7 +135,7 @@ if __name__ == '__main__':
     ap.add_argument('--scale', type=float, default=8); ap.add_argument('--t0', type=float, default=2900); ap.add_argument('--t1', type=float, default=3850)
     ap.add_argument('--port', type=int, default=8890); ap.add_argument('--timeout', type=float, default=280)
     ap.add_argument('--only', default='', help='the page steps to run, comma separated (all: empty)')
-    ap.add_argument('--browser', default='C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')
+    ap.add_argument('--browser', default='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' if sys.platform == 'darwin' else 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')
     a = ap.parse_args(); run = pathlib.Path(a.root).resolve() / 'run'
     if a.make: make(a.src, run, a.scale, a.t0, a.t1)
     if not (a.endpoint or a.pages): sys.exit(0)
@@ -153,7 +153,7 @@ if __name__ == '__main__':
             p = subprocess.Popen(['node', str(HERE / 'shared_lightning.cjs'), json.dumps(opt)])
             try: rc = p.wait(timeout=a.timeout) or rc
             except subprocess.TimeoutExpired:
-                subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True); rc = 124; print('TIMEOUT', flush=True)
+                p.terminate() if sys.platform != 'win32' else subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True); rc = 124; print('TIMEOUT', flush=True)
     finally:
         srv.shutdown(); srv.server_close(); server._players.close()
     sys.exit(rc)
