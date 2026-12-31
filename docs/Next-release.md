@@ -8,6 +8,7 @@
 - The model runs on the Mac's GPU. The first start checks the GPU's results against the processor's. If the GPU fails, the model runs on the processor instead, which is slower. `--cpu` always uses the processor.
 - Chase mode draws at 1080p on a Mac and drops to 720p if the Mac can't keep up. You can also pick 1440p, 1080p or 720p in **Menu > Display > Resolution**.
 - The Mac setup has the HRRR decoder, and chase mode's internet link downloads Cloudflare's `cloudflared` when it is first switched on.
+- On a Mac's GPU, the Physics tab shows how fast each microphysics scheme and physics suite ran a small test storm, and marks the ones that leave a part to the processor.
 - All physics suites but TEMPO's work on Macs. New runs use the built-in core unless you pick one. The first start downloads the CAM radiation tables that one of them needs (20 MB).
 - Thompson microphysics works on Macs. The first start makes its lookup tables, which takes about half a minute and 380 MB.
 - Jensen ISHMAEL works on Macs too. The first start downloads its tables (76 MB) from WRF's repository on GitHub.

@@ -194,6 +194,25 @@ class Switch(unittest.TestCase):
         self.assertEqual([m["id"] for m in elsewhere], list(MICROPHYSICS_MENU))
         self.assertTrue(all(m["label"].startswith(MICROPHYSICS[m["id"]]) for m in elsewhere))
 
+    def test_every_choice_has_a_speed(self):
+        """The menus' speeds (tests/mac_speeds.py): one for each choice, and words for every kernel the processor runs."""
+        import json
+        from arhtmodelviewer import environment as E
+        raw = json.loads((ROOT / "arhtmodelviewer" / "metal" / "speeds.json").read_text())
+        self.assertEqual({int(k) for k in raw["core"]}, set(E.MICROPHYSICS) - set(E.MP_NOT_ON_MAC))
+        with mock.patch.object(sys, "platform", "darwin"):
+            suites = E.physics_suites(menu=True)
+        self.assertEqual(set(raw["suites"]), {s["id"] for s in suites})
+        self.assertEqual(set(raw["suites_3km"]), {s["id"] for s in suites if (s["components"].get("cumulus") or "off") != "off"})
+        known = E.MAC_CPU_SMALL + tuple(start for start, _ in E.MAC_CPU_PARTS)
+        self.assertEqual([k for g in ("core", "suites", "suites_3km") for v in raw[g].values() for k in v["cpu"] if not k.startswith(known)], [])
+        said = E.mac_speeds()
+        self.assertEqual([k for k, v in said["core"].items() if v["cpu"]], [str(k) for k in E.MP_NOT_ON_METAL])
+        for k, v in said["suites"].items():
+            self.assertEqual("the Noah soil model" in v["cpu"], "-noah-" in k, k)
+        for k, v in said["suites_3km"].items():
+            self.assertEqual(any("cumulus" in w for w in v["cpu"]), "ntiedtke" not in k, k)
+
     def test_elsewhere_as_before(self):
         self.assertEqual(self.ask("cuda", True, "", "win32"), (SUITE, 28, ""))
         self.whole.assert_not_called()

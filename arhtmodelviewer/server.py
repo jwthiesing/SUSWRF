@@ -600,7 +600,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "vcps": rd.VCP_INFO, "products": {k: v[3] for k, v in products.CODECS.items()},
                                    "boundary_kinds": boundaries.KINDS,
                                    "microphysics": mp_menu, "microphysics_old": mp_old,
-                                   "suites": _suites(), "poll": _poll_links()})
+                                   "suites": _suites(), "speeds": _speeds(), "poll": _poll_links()})
             if path.startswith("/tiles/"):
                 # a map tile (tiles.py): fetched from its provider once, then from the cache
                 from . import tiles
@@ -2117,6 +2117,17 @@ def _suites():
             log.exception("ArWen physics suites unavailable")
             _SUITES = []
     return _SUITES
+
+
+def _speeds() -> dict | None:
+    """How fast each scheme and suite ran on a Mac's GPU (environment.mac_speeds); None where that is not what runs the model."""
+    from . import backend
+    from .environment import mac_speeds
+    try:
+        return mac_speeds() if backend.on_metal() else None
+    except (OSError, ValueError, KeyError) as e:
+        log.warning("no speeds for the physics menus: %s", e)
+        return None
 
 
 def _gpu_notice() -> dict:

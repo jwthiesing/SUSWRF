@@ -193,6 +193,12 @@ Which pass does it is not known; it goes away with small changes to the text, so
 a reference or a pointer out of line and gives the right answer in the recorded launch, but only by avoiding the text that fails. So the processor runs `noah_column` and its urban, FASDAS and irrigation
 forms, which share its body. Other kernels can meet the same fault: that is what the check is for.
 
+## The speeds in the Physics tab
+`tests/mac_speeds.py` writes `speeds.json`: how many times real time each scheme and suite ran one small storm, and the kernels the processor ran for it. Run it again after a new ArWen
+or a change here, with nothing else running (about 20 minutes). `environment.mac_speeds` turns the kernels into the page's words; a test fails if a choice has no speed or a kernel no words.
+The page shows them only when the model runs on a Mac's GPU. No other option of the setup page (nests, zooms, terrain, fire, snow, hurricane and Weather mode, radars) moves a kernel to the
+processor, but for the radar's `arht_clear_air`, a small step every run with a radar has.
+
 ## Numerics
 `translate.NUMERICS` sets `GPUWM_BINARY32=all` in `activate()`, before gpuwm compiles anything; a value the user set stays. `translate.source_for` applies ArWen's
 rewrite on every route, RawModule included (the CPU backend skips it there). Metal has no binary64. With `1`

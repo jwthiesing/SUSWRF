@@ -542,7 +542,7 @@ function setupSummary() {
   if (nb) add('fronts', `${nb} front${nb > 1 ? 's' : ''}`);
   const nr = (s.radars || []).length;
   add('radars', nr ? `${nr} radar${nr > 1 ? 's' : ''}` : 'no radar', !nr);
-  add('physics', ($('physMp').selectedOptions[0]?.text || '').split(/[(,]/)[0].trim());
+  add('physics', ($('physMp').selectedOptions[0]?.text || '').split(/[(,·]/)[0].trim());
   const html = `<div>${parts.join('')}</div>`;
   if (el.innerHTML !== html) el.innerHTML = html;
 }
@@ -609,6 +609,7 @@ function showTerrain() {
 }
 
 function showDomain() {
+  showSpeeds();                          // (a suite's cumulus scheme is on or off by the grid)
   const fixed = $('domainMode').value === 'fixed';
   $('domainSizeRow').classList.toggle('hidden', !fixed);
   $('domainMaxRow').classList.toggle('hidden', fixed);
@@ -751,9 +752,34 @@ function fillPhysics(d) {
     sel.appendChild(og);
   }
   S.suites = d.suites || [];
+  S.speeds = d.speeds || null;
+  for (const o of [...mp.options, ...sel.options]) o.dataset.name = o.text;
   sel.onchange = showSuite;
-  mp.onchange = showRainEvap;
+  mp.onchange = () => { showRainEvap(); showSpeeds(); };
   $('rainEvap').oninput = showRainEvap;
+}
+
+// On a Mac's GPU: how fast each scheme and suite ran one small storm (environment.mac_speeds, tests/mac_speeds.py), and which of them leave a part
+// to the processor. A suite's cumulus scheme only runs on grids of 3 km and coarser, so the mark follows the Grid.
+function speedOf(suite, mp) {
+  const d = S.speeds;
+  if (!d) return null;
+  return suite ? ($('grid').value === '3km' && (d.suites_3km || {})[suite]) || (d.suites || {})[suite] : (d.core || {})[mp];
+}
+
+function showSpeeds() {
+  const el = $('speedInfo');
+  el.classList.toggle('hidden', !S.speeds);
+  if (!S.speeds) return;
+  const mark = v => v ? ` · ${Math.round(v.x)}×${v.cpu.length ? ' · part on CPU' : ''}` : '';
+  const at = suite => (S.speeds.suites || {})[suite] && { x: S.speeds.suites[suite].x, cpu: speedOf(suite).cpu };     // (one grid's speeds in one menu)
+  for (const o of $('physMp').options) o.text = (o.dataset.name || (o.dataset.name = o.text)) + ($('physSuite').value ? '' : mark(speedOf('', o.value)));   // (the built-in core's speeds)
+  for (const o of $('physSuite').options) o.text = o.dataset.name + (o.value ? mark(at(o.value)) : '');
+  const suite = $('physSuite').value, v = speedOf(suite, $('physMp').value), coarse = v && suite && v === (S.speeds.suites_3km || {})[suite];
+  el.textContent = !v ? 'The speed of this choice was not measured.' :
+    `About ${Math.round(v.x)}× real time for one storm on ${coarse ? '192 × 192 km at 3 km' : '64 × 64 km at 1 km'}, on an ${S.speeds.mac.replace(/^Apple /, '')} with nothing else running. ` +
+    'More storms, finer grids, zooms and chase mode are slower. ' +
+    (v.cpu.length ? `The processor (CPU) runs ${v.cpu.join(' and ')}; the rest runs on the GPU.` : 'All of it runs on the GPU.');
 }
 
 // Thompson's rain evaporation against WRF's own rate (microtweaks.py); the other schemes have no such setting
@@ -782,6 +808,7 @@ function showSuite() {
   $('physMp').disabled = !!s;
   if (s) $('physMp').value = String(s.mp_physics);
   showRainEvap();
+  showSpeeds();
   $('landRow').classList.toggle('hidden', !(s && s.surface));
   $('lesRow').classList.toggle('hidden', !(s && s.surface));   // the built-in core has no PBL scheme to switch off
   // a suite with surface physics runs on a ground-fixed grid (sim.py): say so where the grid motion is set

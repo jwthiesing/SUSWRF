@@ -13,6 +13,7 @@ TKE closure in place of the real-data PBL scheme.
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
 import os
 import sys
@@ -190,12 +191,31 @@ def microphysics_menu(mac: bool) -> tuple[list, list]:
             return f"{MICROPHYSICS[k]} - not on a Mac: runs Milbrandt-Yau"
         if mac and k in MP_NOT_ON_METAL:
             return f"{MICROPHYSICS[k]} - cannot run on a Mac's GPU, only its processor"
-        if mac and k == 18:                       # (measured on a Mac's GPU: 1.4 times a step with Milbrandt-Yau, not 15)
-            return f"{MICROPHYSICS[k]} (slower: ~1.4x; may set off stray cells)"
+        if mac and k == 18:                       # (not 15x slower on a Mac's GPU: the page has its speed, mac_speeds)
+            return f"{MICROPHYSICS[k]} (may set off stray cells)"
         return MICROPHYSICS[k] + (f" ({MP_REMARKS[k]})" if k in MP_REMARKS else "")
     menu = [k for k in MICROPHYSICS_MENU if k not in without]
     return ([{"id": k, "label": label(k)} for k in menu],
             [{"id": k, "label": label(k)} for k in MICROPHYSICS if k not in menu])
+
+#: What a Mac's processor runs of a scheme or suite (by the start of the kernel's name), in the page's words.
+MAC_CPU_PARTS = (("noah_column", "the Noah soil model"), ("cam_", "the CAM3 radiation"), ("satmedmf_", "the TKE-EDMF turbulence"),
+                 ("rmcw_", "one cloud step of the RRTMG radiation"), ("kf_", "the Kain-Fritsch cumulus"), ("gf", "the Grell-Freitas cumulus"),
+                 ("gd_", "the Grell-Devenyi cumulus"), ("wsm7", "the main part of WSM7"))
+#: Its small change: the viewer's own two, and steps that take no time.
+MAC_CPU_SMALL = ("arht_", "rls_radconst", "rla_probe", "rlw_probe", "rmcw_probe", "rp_probe")
+
+
+def mac_speeds() -> dict:
+    """{"mac": the Mac it was measured on, "core" / "suites" / "suites_3km": {id: {"x": times real time, "cpu": [what its processor runs]}}}, from
+    tests/mac_speeds.py's file."""
+    d = json.loads((Path(__file__).with_name("metal") / "speeds.json").read_text())
+    for group in ("core", "suites", "suites_3km"):
+        for v in d.get(group, {}).values():
+            kernels = [k for k in v["cpu"] if not k.startswith(MAC_CPU_SMALL)]
+            v["cpu"] = [words for start, words in MAC_CPU_PARTS if any(k.startswith(start) for k in kernels)]
+    return d
+
 
 # The default physics: the classic WRF CONUS suite (Thompson + YSU + MM5 surface layer + Noah + RRTMG).  In
 # side-by-side 100-min runs of a classic supercell (2026-10-24) it kept the most realistic cold pools (RFD
