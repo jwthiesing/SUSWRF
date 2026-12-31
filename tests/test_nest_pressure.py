@@ -48,6 +48,7 @@ class NestPressure(unittest.TestCase):
         # its edges the same: the strips' geopotential is the filled nest's own
         sides = lvl._sides_levels_full(n, old)
         strips = lvl._sides_levels(n, old)
+        sides, strips = (q.to_host() if hasattr(q, "to_host") else q for q in (sides, strips))     # (they stay on a GPU)
         c1f, c2f = lvl._cols()[2:]
         phi = cp.asnumpy((c1f * st.total_mu()[None] + c2f) * st.php)
         for side, own in (("west", phi[:, :, :nest.WIDTH]), ("south", phi[:, :nest.WIDTH])):
