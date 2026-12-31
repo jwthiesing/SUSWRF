@@ -36,7 +36,10 @@ class TerrainFollow(unittest.TestCase):
 
     def test_high_ground_has_the_soundings_surface_air(self):
         base, _, qv, _, _, T, wind = self.column(self.env())
-        self.assertLess(np.abs(T[0] - T[0, 0, 0]).max(), 1.5)            # was up to 6 K colder
+        off = np.abs(T[0, 0] - T[0, 0, 0])
+        self.assertLess(off[HEIGHTS[0] <= 1500.0].max(), 1.5)            # was up to 6 K colder
+        # (higher up it is held to the dry adiabat under the sounding's own air: was 12 K colder)
+        self.assertLess(off.max(), 2.5)
         self.assertLess(np.abs(wind[0] - wind[0, 0, 0]).max(), 0.5)      # was up to 15 m/s more
         old = self.column(self.env(False))
         self.assertGreater(old[5][0, 0, 0] - old[5][0, 0, 3], 2.0)

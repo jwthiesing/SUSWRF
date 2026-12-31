@@ -33,7 +33,7 @@ class FakeNests:
         return (x, y)
 
     def place(self, rect, track):
-        n = N(pin=None, track_id=track, patch=N(to_json=lambda: {"x0": rect[0], "x1": rect[0], "y0": rect[1], "y1": rect[1]},
+        n = N(pin=None, hand=False, track_id=track, patch=N(to_json=lambda: {"x0": rect[0], "x1": rect[0], "y0": rect[1], "y1": rect[1]},
                                                 rect=E.Rect(0, 0, 96, 96), env=N(z_h=[0] * 50)))
         self.items.append(n)
         return n
@@ -63,7 +63,7 @@ class FailedRegrid(unittest.TestCase):
         e.__dict__.update(env=N(grid=Grid()), opt=E.EngineOptions(refine_ratio=3), t=600.0, dt=6.0, patches=[self.patch],
                           events=[], zooms=[], cyc_nests=None, _cell_bytes=1000.0, _nest_mem=1.0, _checkpoint=("kept",))
         e.nests = FakeNests(e)
-        e.nests.place((5e3, 6e3), 3)
+        e.nests.place((5e3, 6e3), 3).hand = True
         e._snapshot_zoom_nests = lambda: [{"dx": 55.0}]
         self.seeds = []
 
@@ -80,7 +80,7 @@ class FailedRegrid(unittest.TestCase):
     def check_kept(self):
         e = self.e
         self.assertEqual([(z.id, z.x, z.y) for z in e.zooms], [(1, 1e3, 2e3), (2, 9e3, 2e3)])
-        self.assertEqual([n.track_id for n in e.nests.items], [3])
+        self.assertEqual([(n.track_id, n.hand) for n in e.nests.items], [(3, True)])
         self.assertEqual((e.env.grid.dx, e.dt, e.patches, self.patch.state), (1000.0, 6.0, [self.patch], "the run"))
         self.assertEqual(e._checkpoint, ("kept",))
 
