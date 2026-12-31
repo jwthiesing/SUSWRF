@@ -42,8 +42,8 @@ class TerrainFollow(unittest.TestCase):
         self.assertLess(off.max(), 2.5)
         self.assertLess(np.abs(wind[0] - wind[0, 0, 0]).max(), 0.5)      # was up to 15 m/s more
         old = self.column(self.env(False))
-        self.assertGreater(old[5][0, 0, 0] - old[5][0, 0, 3], 2.0)
-        self.assertGreater(old[6][0, 0, 3] - old[6][0, 0, 0], 8.0)
+        self.assertGreater(old[5][0, 0, 0] - old[5][0, 0, 4], 5.0)
+        self.assertGreater(old[6][0, 0, 4] - old[6][0, 0, 0], 8.0)
         np.testing.assert_allclose(qv[0], old[2][0], rtol=0.01)          # the moist layer keeps its height
 
     def test_the_sounding_is_as_it_was_on_its_own_ground_and_high_up(self):
