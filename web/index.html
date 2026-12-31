@@ -138,8 +138,9 @@
       </div>
       <div id="sndFetch" class="row col hidden">
         <label title="Balloons: observed, back to the 1940s at the oldest sites. Forecasts: the model's newest run at an airport, hour by hour">Source <select id="sfSource"><option value="raob">Weather balloon (observed)</option><option value="hrrr">HRRR forecast</option><option value="rap">RAP forecast</option><option value="gfs">GFS forecast</option></select></label>
-        <label title="A station id, such as KOUN. The list starts with the ones nearest the map centre">Station <input id="sfStation" list="sfStations" maxlength="5" size="7" autocomplete="off" spellcheck="false"></label>
-        <datalist id="sfStations"></datalist>
+        <label title="A station id, such as KOUN. Type a part of an id or name to search the list">Station <input id="sfStation" maxlength="40" size="14" autocomplete="off" spellcheck="false" placeholder="KOUN, or a name"></label>
+        <select id="sfList" size="6" aria-label="Stations with this source, the nearest to the map centre first"></select>
+        <div class="buttons"><button id="sfMap" title="Every station with this source on the map: click one to pick it">Show stations on the map</button><span id="sfCount" class="hint"></span></div>
         <label id="sfTimeRow" title="Balloons usually fly at 00 and 12 UTC, with extra ones on active days. The nearest within 3 hours is used">Time (UTC) <span><input id="sfDate" type="date"> <select id="sfHour"></select></span></label>
         <label id="sfFhRow" class="hidden" title="Hours after the start of the model's newest run">Forecast hour <input id="sfFh" type="number" min="0" max="384" step="1" value="0"></label>
         <label class="chk" title="Also put the map centre at the station and the run's start at the sounding's time"><input id="sfMove" type="checkbox"> Move the map and start time there</label>

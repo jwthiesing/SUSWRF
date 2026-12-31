@@ -31,7 +31,7 @@
 
 ### Soundings from the internet
 
-- In the Atmosphere tab, **Weather balloon or forecast (internet)** gets a real sounding by station and time: balloons from past decades, or the newest HRRR, RAP or GFS forecast at an airport. It is kept in the library under Imported.
+- In the Atmosphere tab, **Weather balloon or forecast (internet)** gets a real sounding by station and time: balloons from past decades, or the newest HRRR, RAP or GFS forecast. It lists the stations each one has, and **Show stations on the map** marks them so you can click one. It is kept in the library under Imported.
 
 ### GR2Analyst
 

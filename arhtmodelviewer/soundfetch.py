@@ -72,9 +72,15 @@ def balloon_sites() -> list[dict]:
 
 
 @functools.lru_cache(maxsize=1)
+def forecast_sites() -> list[dict]:
+    """The sites Penn State has forecast files for, and of which models (its map pages of December 31, 2026; the places are the files' own)."""
+    return [dict(r, first="", last="", models=[m for m in MODELS if r[m] == "1"]) for r in _csv(PROJECT / "data" / "upperair" / "forecasts.csv")]
+
+
+@functools.lru_cache(maxsize=1)
 def airports() -> list[dict]:
-    """Where a forecast may be had: the METAR sites of the models' own area and its neighbours."""
-    return [dict(id=r["icao"], name=r["name"], lat=r["lat"], lon=r["lon"], country=r["country"], first="", last="")
+    """Where a forecast may be asked for by its airport: the nearest site with one is used."""
+    return [dict(id=r["icao"], name=r["name"], lat=r["lat"], lon=r["lon"], first="", last="")
             for r in _csv(PROJECT / "data" / "metar" / "stations.csv") if r["country"] in ("US", "CA", "MX", "PR")]
 
 
@@ -84,9 +90,9 @@ def _km(lat0, lon0, lat, lon) -> float:
     return 12742.0 * math.asin(math.sqrt(min(h, 1.0)))
 
 
-def stations(kind: str, lat: float, lon: float, count: int = 400) -> list[dict]:
-    """The sites of a source ("raob" or a model), the nearest to a point first."""
-    sites = balloon_sites() if kind == "raob" else airports()
+def stations(kind: str, lat: float, lon: float, count: int | None = None) -> list[dict]:
+    """The sites that have a source's soundings ("raob" or a model), the nearest to a point first."""
+    sites = balloon_sites() if kind == "raob" else [s for s in forecast_sites() if kind in s["models"]]
     out = [dict(id=s["id"], name=s["name"], lat=s["lat"], lon=s["lon"], first=s["first"], last=s["last"],
                 km=round(_km(lat, lon, s["lat"], s["lon"]))) for s in sites]
     return sorted(out, key=lambda s: s["km"])[:count]
@@ -95,7 +101,7 @@ def stations(kind: str, lat: float, lon: float, count: int = 400) -> list[dict]:
 def _station(text) -> str:
     s = str(text or "").strip().upper()
     if len(s) == 3 and s.isalpha() and any(x["id"] == "K" + s for x in balloon_sites() + airports()):
-        s = "K" + s                            # OUN for KOUN
+        s = "K" + s                            # OUN for KOUN (a forecast's own OUN is found again in forecast)
     if not _ID.fullmatch(s):
         raise ValueError("give a station id, such as KOUN")
     return s
@@ -237,8 +243,11 @@ def forecast(model: str, station: str, hour: int = 0) -> dict:
     if model not in MODELS:
         raise ValueError("the model has to be one of " + ", ".join(m[0] for m in MODELS.values()))
     asked, name, notes = _station(station), MODELS[model][0], []
-    here = next((s for s in airports() + balloon_sites() if s["id"] == asked), None)
+    here = next((s for s in forecast_sites() + airports() + balloon_sites() if s["id"] == asked), None)
     near = [s["id"] for s in stations(model, here["lat"], here["lon"], NEAR_N + 1) if s["id"] != asked and s["km"] <= NEAR_KM] if here else []
+    listed = {s["id"] for s in forecast_sites() if model in s["models"]}
+    if asked not in listed and asked[0] == "K" and asked[1:] in listed:         # Penn State's OUN is KOUN
+        asked = asked[1:]
     for sid in [asked] + near[:NEAR_N]:
         try:
             run = _forecast_file(model, sid)
@@ -266,7 +275,7 @@ def forecast(model: str, station: str, hour: int = 0) -> dict:
 
 
 def _result(s, notes, sid, valid, lat=None, lon=None) -> dict:
-    site = next((x for x in balloon_sites() + airports() if x["id"] == sid), None)
+    site = next((x for x in balloon_sites() + forecast_sites() if x["id"] == sid), None)
     if lat is None and site:
         lat, lon = site["lat"], site["lon"]
     return dict(title=s.title, text=s.to_sharppy(), station=sid, valid=valid.strftime("%Y-%m-%dT%H:%M:00Z"), lat=lat, lon=lon,

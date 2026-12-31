@@ -106,7 +106,7 @@ class Forecasts(unittest.TestCase):
 
         def fake(url):
             self.asked.append(url)
-            sid = url.rsplit("_", 1)[1][:4].upper()
+            sid = url.rsplit("_", 1)[1].split(".")[0].upper()
             if sid not in have:
                 raise F.NotThere(url)
             return have[sid]
@@ -133,10 +133,16 @@ class Forecasts(unittest.TestCase):
         self.assertEqual(r["hour"], 2); self.assertIn("no hour 40", r["notes"][0])
 
     def test_the_nearest_airport(self):
-        r = self.get({"KPWA": bufkit(self.start, sid="KPWA")})
-        self.assertEqual(r["station"], "KPWA"); self.assertIn("has none at KOKC", r["notes"][0])
+        r = self.get({"OUN": bufkit(self.start, sid="OUN")})
+        self.assertEqual(r["station"], "OUN"); self.assertIn("has none at KOKC", r["notes"][0])
         with self.assertRaisesRegex(LookupError, "airports around it"):
             F._files.clear(); self.get({})
+
+    def test_a_site_without_its_k(self):
+        r = self.get({"OUN": bufkit(self.start, sid="OUN")}, station="KOUN")            # (Penn State's id for Norman)
+        self.assertEqual((r["station"], r["notes"], len(self.asked)), ("OUN", [], 1))
+        F._files.clear()
+        self.assertEqual(self.get({"OUN": bufkit(self.start, sid="OUN")}, station="OUN")["station"], "OUN")
 
     def test_a_feed_that_stopped(self):
         with self.assertRaisesRegex(ValueError, "seems to have stopped"):
@@ -154,6 +160,13 @@ class Stations(unittest.TestCase):
         self.assertEqual([x["km"] for x in s], sorted(x["km"] for x in s))
         self.assertTrue(all(F._ID.fullmatch(x["id"]) for x in s))
         self.assertTrue(any(x["id"] == "KOKC" for x in F.stations("hrrr", 35.4, -97.6)[:5]))
+
+    def test_only_sites_with_that_model(self):
+        n = {m: {x["id"] for x in F.stations(m, 35.2, -97.4)} for m in F.MODELS}
+        self.assertTrue(all(1400 < len(v) < 1600 for v in n.values()), {m: len(v) for m, v in n.items()})
+        self.assertIn("C20", n["gfs"]); self.assertNotIn("C20", n["hrrr"])                # (Saskatchewan)
+        for s in F.forecast_sites():
+            self.assertTrue(F._ID.fullmatch(s["id"]) and s["name"] and s["models"] and -90 < s["lat"] < 90, s)
 
 
 if __name__ == "__main__":

@@ -58,4 +58,22 @@ test("a Mac's menus say how fast each choice is and what its processor runs", ()
   assert.equal($('physMp').options[0].text, before);
 });
 
+test('the station list has the balloons of that year, and finds a station by id or name', () => {
+  const $ = form(), S = { sfSites: [{ id: 'KOUN', name: 'Norman', first: '', last: '', km: 4 }, { id: 'KOKC', name: 'Oklahoma City', first: '1948', last: '1989', km: 20 },
+    { id: 'KLMN', name: 'Lamont', first: '2002', last: '', km: 150 }] };
+  $('sfList').replaceChildren = (...o) => { $('sfList').ids = o.map(x => x.value); };
+  $('sfSource').value = 'raob'; $('sfStation').value = 'KOUN';
+  const list = new Function('$', 'S', 'Option', part('function sfOffered') + part('function listStations') + ';return listStations;')($, S,
+    function (text, value) { this.text = text; this.value = value; });
+  const at = (date, search) => { $('sfDate').value = date; list(search); return $('sfList').ids; };
+  assert.deepEqual(at('1957-06-01'), ['KOUN', 'KOKC']);
+  assert.deepEqual(at('1995-06-01'), ['KOUN']);
+  assert.deepEqual(at('2011-05-24'), ['KOUN', 'KLMN']);
+  assert.equal($('sfCount').textContent, '2 stations in 2011');
+  assert.deepEqual(at('2011-05-24', 'lam'), ['KLMN']);
+  S.sfSites = [{ id: 'OUN', name: 'Norman', last: '', km: 4 }]; $('sfSource').value = 'hrrr';
+  assert.deepEqual(at('2011-05-24', 'koun'), ['OUN']);
+  assert.equal($('sfList').value, 'OUN');
+});
+
 process.exitCode = fail ? 1 : 0;
