@@ -617,6 +617,7 @@ class Frame:
     products: dict               # name -> compressed payload
     radars: dict = field(default_factory=dict)   # icao -> {moment: compressed payload}
     size: int = 0
+    nests: list = field(default_factory=list)    # where they were (Nests.to_json), for the page's outlines
 
 
 class _RunStopped(Exception):
@@ -4673,7 +4674,7 @@ class Simulation:
                 per.setdefault(name, []).append((meta, arr))
         self._frame_nests(fields_cache, made, per)
         epoch = self.start_ms + int(round(eng.t * 1000))
-        fr = Frame(t=eng.t, epoch_ms=epoch, patches=metas, products={})
+        fr = Frame(t=eng.t, epoch_ms=epoch, patches=metas, products={}, nests=eng.nests.to_json() if eng.nests else [])
         # storm-track swaths live on world tiles, so they stay after a patch moves on (_update_swaths)
         blobs = {dst: self.tracks.pack(eng.t, dst, dx) for dst in ("uhtrack", "windtrack")}
         try:

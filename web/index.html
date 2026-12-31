@@ -369,7 +369,7 @@
         <label id="terrainAngleLbl" title="The direction the ridge's crest runs, degrees from north (0: north-south).">Crest direction (°) <input id="terrainAngle" type="number" min="0" max="179" step="5" value="0"></label>
         <label id="terrainLenLbl" title="Length of the ridge (0: endless).">Length (km) <input id="terrainLen" type="number" min="0" max="1000" step="10" value="0"></label>
       </div>
-      <div class="row"><label title="The model grid travels with the storms (like CM1's umove/vmove), so they are not smeared by moving across it. Everything you see stays ground-relative.">Grid moves with <select id="gridMotion">
+      <div class="row"><label title="The model grid travels with the storms (like CM1's umove/vmove), so they are not smeared by moving across it. Everything you see stays ground-relative. Changed during a run, it applies to that run at once.">Grid moves with <select id="gridMotion">
         <option value="rm">Bunkers right mover (recommended)</option>
         <option value="follow">Follows the storms (measured umove/vmove)</option><option value="mean">0–6 km mean wind</option>
         <option value="lm">Bunkers left mover</option><option value="custom">Set umove / vmove</option>
@@ -382,8 +382,7 @@
         <label title="Grid motion toward the east (m/s), CM1's umove">umove (m/s) <input id="gridU" type="number" step="0.5" min="-60" max="60"></label>
         <label title="Grid motion toward the north (m/s), CM1's vmove">vmove (m/s) <input id="gridV" type="number" step="0.5" min="-60" max="60"></label>
       </div>
-      <div id="gridNowRow" class="row hidden"><div id="gridNow" class="hint"></div>
-        <button id="gridApply" title="Move this run's grid as chosen above from now on (a Galilean shift of the winds; the storms carry on)">Use for this run</button></div>
+      <div id="gridNowRow" class="row hidden"><div id="gridNow" class="hint"></div></div>
       <p id="domainHint" class="hint">The domain is unlimited: storms live in patches that follow, grow and merge around them anywhere on the map.</p>
     </section>
 

@@ -466,14 +466,20 @@ function showGridMotion() {
   renderGridNow();
 }
 
-// what the running run's grid does now, and the button that hands it the motion chosen above
+// a motion chosen during a run is the run's from now on, as the other settings beside it are
+async function applyGridMotion() {
+  if (!runActive() || S.detached || S.run.domain_still) return;
+  try { await api('/api/run/grid', { motion: gridMotionFromForm(), follow_min: +$('gridFollowMin').value }); }
+  catch (e) { notify('Could not change the grid motion: ' + e.message); }
+}
+
+// what the running run's grid does now
 function renderGridNow() {
   const st = runActive() && !S.detached ? S.run : null;
   $('gridNowRow').classList.toggle('hidden', !st || !st.grid_motion);
   if (!st || !st.grid_motion) return;
   if (st.domain_still) {
     $('gridNow').textContent = "This run's domain stays still; its nests follow the storms.";
-    $('gridApply').disabled = true;
     return;
   }
   const [u, v] = st.grid_motion;
@@ -494,7 +500,6 @@ function renderGridNow() {
     txt += next > 0 ? `; next check in ${Math.ceil(next / 60)} min.` : '; checking at the next re-fit.';
   } else txt += '; a domain at its size limit moves with it.';
   setHTML('gridNow', esc(txt));
-  $('gridApply').disabled = false;          // a suite's run: sets how its domain moves
 }
 
 // ------------------------------------------------------------------ panel helpers
@@ -1720,6 +1725,12 @@ function drawLegend(pal, fam, title = '') {
 }
 
 // ------------------------------------------------------------------ overlays
+// the patches and nests as they are now, or, stepping back through the run, where they were in the frame shown
+function shownBoxes(run) {
+  const fr = !S.live && S.frames.length ? S.frames[S.frameIdx < 0 ? S.frames.length - 1 : Math.min(S.frameIdx, S.frames.length - 1)] : null;
+  return { patches: ((fr || run || {}).patches) || [], nests: ((fr || run || {}).nests) || [], past: !!fr };
+}
+
 function drawOverlay(g, m) {
   const run = S.run;
   if (!S.setup) return;
@@ -1741,10 +1752,11 @@ function drawOverlay(g, m) {
     g.fillText('storm firing area', Math.min(ax, bx) + 4, Math.min(ay, by) + 14); g.restore();
   }
   // patches
+  const was = shownBoxes(run);
   if ($('showPatches').checked && run && run.patches && !S.detached) {
     g.strokeStyle = 'rgba(120,180,255,.55)'; g.setLineDash([6, 5]); g.lineWidth = 1;
     g.font = '11px Segoe UI'; g.fillStyle = 'rgba(160,200,255,.8)';
-    for (const p of run.patches) {
+    for (const p of was.patches) {
       const [a, b] = m.toScreen(p.x0 / 1000, p.y1 / 1000), [c, d] = m.toScreen(p.x1 / 1000, p.y0 / 1000);
       g.strokeRect(a, b, c - a, d - b);
       const held = p.held < 0 ? '  · locked' : p.held > 0 ? `  · held ${Math.ceil(p.held / 60)} min` : '';
@@ -1753,7 +1765,7 @@ function drawOverlay(g, m) {
     // refinement nests: solid, with their spacing
     // (white: the warnings' yellow, red and moccasin sit on the same storms)
     g.strokeStyle = 'rgba(255,255,255,.85)'; g.setLineDash([]); g.lineWidth = 1.5; g.fillStyle = 'rgba(255,255,255,.9)';
-    for (const p of (run.nests || [])) {
+    for (const p of was.nests) {
       const [a, b] = m.toScreen(p.x0 / 1000, p.y1 / 1000), [c, d] = m.toScreen(p.x1 / 1000, p.y0 / 1000);
       g.strokeRect(a, b, c - a, d - b);
       g.fillText(`nest ${p.id}  ${fmtM(p.dx)} m${p.hand ? ' (yours)' : ''}`, a + 4, b + 13);
@@ -1767,7 +1779,7 @@ function drawOverlay(g, m) {
     }
     g.strokeStyle = 'rgba(120,180,255,.55)'; g.setLineDash([6, 5]); g.lineWidth = 1; g.fillStyle = 'rgba(160,200,255,.8)';
     // a fixed-size domain: where new storms can start
-    const sa = runActive() && run.start_area;
+    const sa = runActive() && !was.past && run.start_area;
     if (sa && sa[2] > sa[0] && sa[3] > sa[1]) {
       const [a, b] = m.toScreen(sa[0] / 1000, sa[3] / 1000), [c, d] = m.toScreen(sa[2] / 1000, sa[1] / 1000);
       g.strokeStyle = 'rgba(120,180,255,.3)'; g.setLineDash([2, 4]);
@@ -2220,7 +2232,7 @@ function showStormKind() {
 // the Move tool: what is under (x, y) km -- a nest (the smallest first, they sit inside patches), else a patch
 function moveHit(x, y) {
   const run = runActive() ? S.run : null;
-  if (!run) return null;
+  if (!run || shownBoxes(run).past) return null;              // (the outlines shown are a past frame's)
   const inside = p => x * 1000 >= p.x0 && x * 1000 <= p.x1 && y * 1000 >= p.y0 && y * 1000 <= p.y1;
   const nests = (run.nests || []).filter(n => inside(n) && !n.pinned)          // the tornado zoom's follow its vortex
     .sort((a, b) => (a.x1 - a.x0) - (b.x1 - b.x0));
@@ -3423,12 +3435,8 @@ function bindUI() {
   if ($('speedCustom')) $('speedCustom').onchange = $('speedCustom').oninput = () => applySpeedLimit($('speed'), $('speedCustom'));
   if ($('liveSpeed')) $('liveSpeed').onchange = () => applySpeedLimit($('liveSpeed'), $('liveSpeedCustom'), true);
   if ($('liveSpeedCustom')) $('liveSpeedCustom').onchange = $('liveSpeedCustom').oninput = () => applySpeedLimit($('liveSpeed'), $('liveSpeedCustom'));
-  $('gridMotion').onchange = showGridMotion;
-  $('gridApply').onclick = async () => {
-    if (!runActive()) return;
-    try { await api('/api/run/grid', { motion: gridMotionFromForm(), follow_min: +$('gridFollowMin').value }); }
-    catch (e) { notify('Could not change the grid motion: ' + e.message); }
-  };
+  $('gridMotion').onchange = () => { showGridMotion(); applyGridMotion(); };
+  for (const id of ['gridU', 'gridV', 'gridFollowMin']) $(id).onchange = applyGridMotion;
   $('windFrame').onchange = showFrame;
   $('radarSel').onchange = () => { S.radar = $('radarSel').value; showFrame(); };
   $('palette').onchange = () => {

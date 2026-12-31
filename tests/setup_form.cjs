@@ -93,4 +93,13 @@ test('Restart on it now keeps the settings, once', () => {
   assert.deepEqual(setup.boundaries, []);
 });
 
+test("a past frame's patches and nests are drawn where they were", () => {
+  const boxes = new Function('S', 'run', part('function shownBoxes') + ';return shownBoxes(run);');
+  const run = { patches: ['now'], nests: ['nest now'] }, frames = [{ patches: ['a'], nests: ['nest a'] }, { patches: ['b'], nests: [] }];
+  assert.deepEqual(boxes({ live: true, frames, frameIdx: 0 }, run), { patches: ['now'], nests: ['nest now'], past: false });
+  assert.deepEqual(boxes({ live: false, frames, frameIdx: 0 }, run), { patches: ['a'], nests: ['nest a'], past: true });
+  assert.deepEqual(boxes({ live: false, frames, frameIdx: 9 }, run), { patches: ['b'], nests: [], past: true });
+  assert.deepEqual(boxes({ live: false, frames: [], frameIdx: 0 }, null), { patches: [], nests: [], past: false });
+});
+
 process.exitCode = fail ? 1 : 0;
