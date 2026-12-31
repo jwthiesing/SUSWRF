@@ -1,4 +1,6 @@
 """The Radar tab's sharing switch (share.py) and the station plots' mesonets, sizes and times (metars.py)."""
+import re
+import math
 import bz2
 import struct
 import tempfile
@@ -96,11 +98,11 @@ class Plots(unittest.TestCase):
     def net(self, times=(600.0, 1200.0)):
         S = metars.stations()
         a, b = S["icao"].index("KOKC"), next(i for i, n in enumerate(S["network"]) if n == "Oklahoma Mesonet")
-        obs = lambda i, t: dict(icao=S["icao"][i], metar=f"at {t:.0f}", best=(20.0, 0, 0), kt=15, dir=180, gust=25, wx="", t_c=25.0, td_c=20.0, in_storm=True)
+        obs = lambda i, t: metars.Plot(S["icao"][i], 180, 15, 25, 25.0, 20.0, 20.0, "", f"at {t:.0f}", "")
         n = metars.__dict__[next(k for k, v in vars(metars).items() if isinstance(v, type) and hasattr(v, "placefile"))]
         net = n.__new__(n)
         net.st = {S["icao"][i]: types.SimpleNamespace(i=i) for i in (a, b)}
-        net.snaps = [(t, [obs(a, t), obs(b, t)]) for t in times]
+        net.plots = [(t, [obs(a, t), obs(b, t)]) for t in times]
         net.within = [(0.0, frozenset(net.st))]
         return net
 
@@ -125,9 +127,28 @@ class Plots(unittest.TestCase):
         text = net.placefile("u", frames=[(now - 90, 700.0), (now - 60, 1100.0), (now - 30, 1240.0), (now, 1300.0)])
         parts = text.split("TimeRange")[1:]
         self.assertEqual([p.count("Object:") for p in parts], [2, 1, 1, 0])
-        net.within = [(0.0, frozenset([a, b]))]
-        net.snaps[-1][1][0]["in_storm"] = False                # it came in after the observation: that one is not the storm's
-        self.assertEqual(net.placefile("u").count("Object:"), 1)
+
+    def test_every_radar_volume_has_its_own(self):
+        """Volumes every 4.5 minutes, observations every 10: the plots change with the volumes, and only forward."""
+        now, t = time.time(), [270.0 * k for k in range(1, 9)]
+        net = self.net(times=[60.0 * k for k in range(1, 41)])
+        parts = net.placefile("u", frames=[(now - 200 + 22 * k, q) for k, q in enumerate(t)] + [(now, math.inf)]).split("TimeRange")[1:]
+        shown = [int(re.search(r"at (\d+)", p)[1]) for p in parts]
+        self.assertEqual(shown, [240, 540, 780, 1080, 1320, 1620, 1860, 2160, 2400])        # (the last: ready for the next volume)
+
+    def test_kept_every_minute_and_only_inside(self):
+        n = metars.MetarNet
+        net = self.net()
+        a, b = net.st
+        for q in net.st.values():
+            q.now, q.samples = (300.0, 0.015, 95000.0, 20.0, 10.0, 0.0), [(0.0, 0.0, 5.0, 12.0, 180.0)]
+            q.hist, q.best = [], (12.0, 225, 0.0)
+        net.sim, net._north = types.SimpleNamespace(start_ms=0), lambda s: 0.0
+        net.plots, net.within = [], [(0.0, frozenset([b]))]
+        n._plot(net, 60.0)
+        (t, (p,)), = net.plots
+        self.assertEqual((t, p.icao, p.dir, p.kt), (60.0, b, 180, 10))
+        self.assertIn("0001Z WIND 18010G23KT", p.text)
 
     def test_without_frames_the_newest(self):
         text = self.net().placefile("u")

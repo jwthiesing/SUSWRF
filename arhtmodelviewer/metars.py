@@ -23,6 +23,7 @@ import csv
 import math
 import struct
 import time
+import typing
 import zlib
 from collections import deque
 from pathlib import Path
@@ -37,6 +38,8 @@ STATIONS_CSV = Path(__file__).resolve().parent.parent / "data" / "metar" / "stat
 MESONET_CSV = STATIONS_CSV.with_name("mesonet.csv")
 
 OBS_EVERY = 600.0          # s between observations
+PLOT_EVERY = 60.0          # s between the plots kept for GR2Analyst, whose radar volumes come faster than observations
+PLOTS = 320                # of them kept: 30 listed volumes of 10 minutes
 SAMPLE_EVERY = 10.0        # s between samples of the wind and the rain
 RADAR_REACH = 250e3        # stations within this of a radar of the run ...
 PATCH_REACH = 150e3        # ... or of a patch take part
@@ -130,11 +133,40 @@ class _Station:
         self.now = None            # the latest sample's (T K, qv, p Pa, dbz, z1 m)
 
 
+class Plot(typing.NamedTuple):
+    """One station's plot in GR2Analyst: wind (deg, kt), temperatures (C), the run's strongest gust so far, and the texts on hover."""
+    icao: str
+    dir: int
+    kt: int
+    gust: int
+    t_c: float
+    td_c: float
+    best: float
+    wx: str
+    text: str
+    metar: str
+
+
+def _two_metres(now) -> tuple:
+    """Temperature and dewpoint (C) at 2 m from a station's lowest level, dry adiabatically."""
+    T, qv, pp, _, z1, _ = now
+    t_c = T - 273.15 - 0.0098 * (2.0 - z1)
+    return t_c, min(dewpoint(T, qv, pp), t_c)
+
+
+def _wind_text(rdir: int, rspd: int, spd_kt: float, gust_kt: float) -> str:
+    """A METAR's wind group."""
+    if not rdir:
+        return "00000KT"
+    return f"{rdir:03d}{rspd:02d}" + (f"G{int(round(gust_kt)):02d}" if gust_kt - spd_kt >= 10.0 else "") + "KT"
+
+
 class MetarNet:
     def __init__(self, sim):
         self.sim = sim
         self.st = {}               # icao -> _Station taking part
         self.snaps = []            # (t, [obs, ...]) of every observation time
+        self.plots = []            # (t, [Plot, ...]) of the stations inside the run's grids, every PLOT_EVERY
         self.within = []           # (t, the stations inside the run's grids from then on), at every change
         self.next_sample = None
         self.next_obs = None
@@ -425,18 +457,10 @@ class MetarNet:
                 continue
             hs = zsfc + s.hg                                   # the station's elevation on the model's ground
             T, qv, pp, dbz, z1, rate = s.now
-            two = [q for q in s.samples if q[0] > t - 120.0] or [s.samples[-1]]
-            ten = [q for q in s.samples if q[0] > t - 600.0] or [s.samples[-1]]
             hour = list(s.samples)
-            um = sum(q[1] for q in two) / len(two)
-            vm = sum(q[2] for q in two) / len(two)
-            spd_kt = sum(math.hypot(q[1], q[2]) for q in two) / len(two) / KT
-            wdir = (math.degrees(math.atan2(-um, -vm)) - self._north(s) + 360.0) % 360.0
-            g10 = max(ten, key=lambda q: q[3])
-            gust_kt = g10[3] / KT
+            spd_kt, gust_kt, wdir, g10, rdir, rspd = self._wind(s, t)
             pk = max(hour, key=lambda q: q[3])
-            t_c = T - 273.15 - 0.0098 * (2.0 - z1)            # lowest level -> 2 m, dry adiabatic
-            td_c = min(dewpoint(T, qv, pp), t_c)
+            t_c, td_c = _two_metres(s.now)
             tv = T * (1.0 + 0.61 * qv)
             psfc = pp * math.exp(G * z1 / (RD * tv))           # the model's ground
             slp = psfc * math.exp(G * hs / (RD * (tv + 0.00325 * hs))) / 100.0
@@ -471,16 +495,7 @@ class MetarNet:
                 if not any(f <= scud for _, f in layers):
                     layers = [("OVC" if dbz >= 35.0 else "BKN", scud)] + [(c, f) for c, f in layers if f > scud][:1]
             # the wind group
-            if spd_kt < 2.5 and gust_kt < 10.0:
-                wtxt = "00000KT"
-                rdir, rspd = 0, 0
-            else:
-                rdir = int(round(wdir / 10.0)) * 10 or 360
-                rspd = int(round(spd_kt))
-                wtxt = f"{rdir:03d}{rspd:02d}"
-                if gust_kt - spd_kt >= 10.0:
-                    wtxt += f"G{int(round(gust_kt)):02d}"
-                wtxt += "KT"
+            wtxt = _wind_text(rdir, rspd, spd_kt, gust_kt)
             sky = " ".join(f"{c}{min(int(round(f / 100.0)), 999):03d}" for c, f in layers) or "CLR"     # AUTO: no CB
             p1h = sum(mm for _, mm in s.rain) / 25.4
             rmk = ["AO2"]
@@ -523,12 +538,46 @@ class MetarNet:
             self.snaps.pop(0)
         self.version += 1
 
+    def _wind(self, s, t: float) -> tuple:
+        """A station's wind now: 2-minute mean (kt), 10-minute gust (kt), direction, the gust's sample, and the two as reported (0, 0: calm)."""
+        two = [q for q in s.samples if q[0] > t - 120.0] or [s.samples[-1]]
+        ten = [q for q in s.samples if q[0] > t - 600.0] or [s.samples[-1]]
+        um = sum(q[1] for q in two) / len(two)
+        vm = sum(q[2] for q in two) / len(two)
+        spd_kt = sum(math.hypot(q[1], q[2]) for q in two) / len(two) / KT
+        wdir = (math.degrees(math.atan2(-um, -vm)) - self._north(s) + 360.0) % 360.0
+        g10 = max(ten, key=lambda q: q[3])
+        gust_kt = g10[3] / KT
+        if spd_kt < 2.5 and gust_kt < 10.0:
+            return spd_kt, gust_kt, wdir, g10, 0, 0
+        return spd_kt, gust_kt, wdir, g10, int(round(wdir / 10.0)) * 10 or 360, int(round(spd_kt))
+
+    def _plot(self, t: float) -> None:
+        """What the stations inside the grids read now, for GR2Analyst: a radar volume every few minutes wants its own."""
+        from . import level2
+        stamp = level2.utc(self.sim.start_ms + t * 1000.0).strftime("%H%MZ")
+        inside = self.within[-1][1] if self.within else ()
+        out = []
+        for icao in sorted(inside):
+            s = self.st.get(icao)
+            if s is None or s.now is None or not s.samples:
+                continue
+            spd_kt, gust_kt, _, _, rdir, rspd = self._wind(s, t)
+            t_c, td_c = _two_metres(s.now)
+            last = s.hist[-1] if s.hist else None
+            text = f"{icao} {stamp} WIND {_wind_text(rdir, rspd, spd_kt, gust_kt)} T {t_c * 1.8 + 32:.0f}F TD {td_c * 1.8 + 32:.0f}F"
+            out.append(Plot(icao, rdir, rspd, int(round(gust_kt)) if gust_kt - spd_kt >= 10.0 else 0, round(float(t_c), 1), round(float(td_c), 1),
+                            s.best[0] / KT, last["wx"] if last else "", text, last["metar"] if last else ""))
+        self.plots.append((t, out))
+        del self.plots[:-PLOTS]
+
     def step(self, fields, t: float) -> None:
         """Called by the run every step (under the run's lock)."""
         if self.sim.engine is None or getattr(self.sim.engine, "_ref", None) is None:
             return
         if self.next_obs is not None and t < self.next_sample - SAMPLE_EVERY - 1.0:       # a rollback
             self.snaps = [s for s in self.snaps if s[0] <= t]
+            self.plots = [q for q in self.plots if q[0] <= t]
             for s in self.st.values():
                 while s.hist and s.hist[-1]["t"] > t:
                     s.hist.pop()
@@ -544,10 +593,15 @@ class MetarNet:
         if t >= self.next_sample:
             self._sample(t, fields)
             self.next_sample = t + SAMPLE_EVERY
+            plot = not self.plots or t >= self.plots[-1][0] + PLOT_EVERY - 1.0
+        else:
+            plot = False
         if t >= self.next_obs:
             self._observe(t)
             self.next_obs = (t // OBS_EVERY + 1) * OBS_EVERY
             self._refresh_stations()        # radars or patches may have come since
+        if plot:                            # (after the observation of the same time, whose text it carries)
+            self._plot(t)
 
     # ------------------------------------------------------------ for the page and the placefile
     def snapshot(self, t: float | None = None):
@@ -595,23 +649,23 @@ class MetarNet:
     def _spans(self, frames, now: float) -> list:
         """[(observations, from, to)]: which to draw over which radar frame, only of stations inside the run's grids both then and when observed.  ``frames``: [(the time a volume has in GR2Analyst, the
         model time it ends at)], oldest first.  Without any, the newest observation all the time."""
-        snaps = list(self.snaps)
-        if not snaps:
+        plots = list(self.plots)
+        if not plots:
             return []
         within = list(self.within)
 
-        def seen(snap, t):
+        def seen(plot, t):
             inside = next((q[1] for q in reversed(within) if q[0] <= t + 1.0), frozenset())
-            return [o for o in snap[1] if o["in_storm"] and o["icao"] in inside]
+            return [o for o in plot[1] if o.icao in inside]
         if not frames:
-            return [(seen(snaps[-1], math.inf), None, None)]
+            return [(seen(plots[-1], math.inf), None, None)]
         out = []
         for k, (shown, t) in enumerate(frames):
-            snap = next((q for q in reversed(snaps) if q[0] <= t + 1.0), None)
+            plot = next((q for q in reversed(plots) if q[0] <= t + 1.0), None)
             end = frames[k + 1][0] if k + 1 < len(frames) else now + 86400.0       # (the newest stays until the next is fetched)
-            if snap is None or end <= shown:
+            if plot is None or end <= shown:
                 continue
-            obs = seen(snap, t)
+            obs = seen(plot, t)
             if out and [id(o) for o in out[-1][0]] == [id(o) for o in obs]:
                 out[-1][2] = end
             else:
@@ -630,28 +684,28 @@ class MetarNet:
             if begin is not None:
                 lines.append(f"TimeRange: {iso(begin)} {iso(end)}")
             for o in obs:
-                s = self.st.get(o["icao"])
+                s = self.st.get(o.icao)
                 if s is None:
                     continue
                 us = S["country"][s.i] == "US"
                 f = (lambda c: c * 9.0 / 5.0 + 32.0) if us else (lambda c: c)
-                hover = o["metar"].replace('"', "'") + "\\n" + S["name"][s.i].replace('"', "'")
-                if o["best"][0] >= 1:
-                    hover += f"\\nRun-max gust {o['best'][0]:.0f} kt"
-                icon = 1 if o["kt"] == 0 and not o["gust"] else min(2 + int(round(o["kt"] / 5.0)), N_ICONS)
+                hover = (o.text + ("\\n" + o.metar if o.metar else "")).replace('"', "'") + "\\n" + S["name"][s.i].replace('"', "'")
+                if o.best >= 1:
+                    hover += f"\\nRun-max gust {o.best:.0f} kt"
+                icon = 1 if o.kt == 0 and not o.gust else min(2 + int(round(o.kt / 5.0)), N_ICONS)
                 lines += [f"Object: {S['lat'][s.i]:.4f},{S['lon'][s.i]:.4f}", f"Threshold: {MESONET_NM if S['network'][s.i] else 250}",
-                          f'Icon: 0,0,{o["dir"] % 360},1,{icon},"{hover}"',
-                          "Color: 255 90 90", f'Text: {px(-14)}, {px(9)}, 1, "{f(o["t_c"]):.0f}"',
-                          "Color: 90 230 90", f'Text: {px(-14)}, {px(-9)}, 1, "{f(o["td_c"]):.0f}"']
-                if o["gust"]:
-                    lines += ["Color: 255 190 60", f'Text: {px(16)}, {px(9)}, 1, "G{o["gust"]}"']
-                if o["wx"]:
-                    lines += ["Color: 120 200 255", f'Text: {px(-30)}, 0, 1, "{o["wx"].split()[0]}"']
+                          f'Icon: 0,0,{o.dir % 360},1,{icon},"{hover}"',
+                          "Color: 255 90 90", f'Text: {px(-14)}, {px(9)}, 1, "{f(o.t_c):.0f}"',
+                          "Color: 90 230 90", f'Text: {px(-14)}, {px(-9)}, 1, "{f(o.td_c):.0f}"']
+                if o.gust:
+                    lines += ["Color: 255 190 60", f'Text: {px(16)}, {px(9)}, 1, "G{o.gust}"']
+                if o.wx:
+                    lines += ["Color: 120 200 255", f'Text: {px(-30)}, 0, 1, "{o.wx.split()[0]}"']
                 lines.append("End:")
         return "\n".join(lines) + "\n"
 
 
-MAX_SPANS = 30             # observation times in a placefile: as many as the feed lists volumes
+MAX_SPANS = 31             # plot times in a placefile: as many as the feed lists volumes, and the next
 MESONET_NM = 120           # mesonet plots show from this close (the airports' from 250): there are many, and close together
 
 

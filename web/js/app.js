@@ -561,6 +561,9 @@ async function drylineDay() {
   s.storms = []; s.zones = []; s.nudgers = []; s.cyclones = [];
   $('olOn').checked = false; $('olTowers').checked = false; $('olMergers').checked = false;
   s.auto_storms = readAutoForm();
+  // the air: the sounding (no simulated weather, HRRR, snow, fire or hurricane run)
+  $('winOn').checked = $('fireOn').checked = $('hurOn').checked = false;
+  $('envSource').value = 'sounding'; $('envSource').dispatchEvent(new Event('change'));
   // the domain: patches that open on the storms, none bigger than 250 km; the environment held steady
   $('domainMode').value = 'unlimited'; $('domainMax').value = 250; showDomain();
   $('optSteady').checked = true;
@@ -572,10 +575,10 @@ async function drylineDay() {
   $('moistDtd').value = 0; $('mixOn').checked = false;
   $('capCin').value = 45;
   // the start: ~12:30 local solar time at the map's longitude, on the setup's date
-  const lon = +$('lon0').value || -100, utc = ((12.5 - lon / 15) % 24 + 24) % 24;
-  const hh = Math.floor(utc), mm = Math.round((utc - hh) * 6) * 10;
+  const typed = parseFloat($('lon0').value), lon = Number.isFinite(typed) ? typed : -100, utc = ((12.5 - lon / 15) % 24 + 24) % 24;
+  const min = Math.round(utc * 6) * 10 % 1440, hh = Math.floor(min / 60), mm = min % 60;
   const day = ($('startTime').value || s.start_time || '2004-05-29T19:00').slice(0, 10);
-  $('startTime').value = `${day}T${String(hh + (mm === 60 ? 1 : 0)).padStart(2, '0')}:${String(mm % 60).padStart(2, '0')}`;
+  $('startTime').value = `${day}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
   // one fresh dryline, its defaults, slightly tilted (SSW-NNE) like most
   s.boundaries = [];
   Fronts.addDefault('dry', [[-55000, -150000], [-40000, 0], [-25000, 150000]]);
@@ -1110,7 +1113,7 @@ async function poll() {
   Syn.onPoll(st);
   Survey.onPoll(st);
   if (firstAdopt) {
-    S.detached = false;
+    S.detached = false; goLive(); Metar.card(null);
     S.lastFrameCount = -1; S.frames = [];
     reloadMap().catch(e => { S.mapKey = ''; console.warn('Map load failed', e); });
     if (st.sounding) { S.snd = { sounding: st.sounding, diag: st.diag }; showSounding(); }
@@ -1179,11 +1182,13 @@ async function poll() {
   fillRadarSelect();
   if (!S.detached && st.frames !== S.lastFrameCount) {
     const frames = await getJSON('/api/frames');
-    if (seq !== lastState) return;
+    if (seq !== lastState || S.detached) return;
+    const refill = !S.frames.length && frames.length > 0;      // (back at the run's place, off Live: its frame again)
     S.lastFrameCount = st.frames;
     S.frames = frames;
     $('rpSlider').max = Math.max(0, S.frames.length - 1);
     if (S.live) { S.frameIdx = S.frames.length - 1; $('rpSlider').value = S.frameIdx; showFrame(); }
+    else if (refill) { S.frameIdx = Math.max(0, Math.min(S.frameIdx, frames.length - 1)); $('rpSlider').value = S.frameIdx; showFrame(); }
   }
   map.redraw();
 }
@@ -1349,9 +1354,9 @@ async function drawFrame() {
   try {
     const pal = await paletteFor(product);
     if (radar) {
-      map.setRaster(null);
+      map.setRaster(null); S.rasterInfo = null;
       const icao = S.radar || (fr.radars && fr.radars[0]);
-      if (!icao) { map.setPPI(null); S.ppiInfo = null; return; }
+      if (!icao) { map.setPPI(null); S.ppiInfo = null; drawLegend(pal, Colors.PRODUCT_PALETTE[product], 'No radar in this run'); return; }
       const buf = await (await api(`/api/ppi?i=${i}&icao=${icao}&moment=${product}`)).arrayBuffer();
       const { header, data } = unpack(buf);
       const lut = Colors.buildLUT(pal, header.scale, header.offset);
@@ -1366,12 +1371,15 @@ async function drawFrame() {
                       bg: product === 'ir' ? clearSky(S.rasterInfo, pal) : null });
       drawLegend(pal, Colors.PRODUCT_PALETTE[product], windTitle(S.rasterInfo.header));
     }
+    S.drawn = product;
   } catch (e) {
-    if (radar) { map.setPPI(null); S.ppiInfo = null; }
-    else if (/no product/.test(e.message || '')) {
+    if (radar) {
+      map.setPPI(null); S.ppiInfo = null;
+      try { drawLegend(await paletteFor(product), Colors.PRODUCT_PALETTE[product], 'No data from this radar at this time'); } catch (e2) { /* no legend */ }
+    } else if (/no product/.test(e.message || '') || S.drawn !== product) {
       // a product this frame has not got (the EF swath before any tornado): an empty map, not the last product's
       map.setRaster(null); S.rasterInfo = null;
-      const why = !stormRel ? '' : 'Storm-relative wind not drawn: ' + (fr.patches.length ? 'this run has no storm motion' : 'no storm grid in this frame');
+      const why = !/no product/.test(e.message || '') ? 'Could not load this frame: ' + e.message : !stormRel ? '' : 'Storm-relative wind not drawn: ' + (fr.patches.length ? 'this run has no storm motion' : 'no storm grid in this frame');
       try { drawLegend(await paletteFor(product), Colors.PRODUCT_PALETTE[product], why); } catch (e2) { /* no legend */ }
     }
   }
@@ -1565,7 +1573,7 @@ function drawOverlay(g, m) {
   drawPockets(g, m);
   drawDomainShape(g, m);
   // the storm firing area: orange dashes
-  const fa = (S.run && S.run.settings && S.run.settings.fire_area) || S.setup.fire_area;
+  const fa = (runActive() && S.run.settings && S.run.settings.fire_area) || S.setup.fire_area;
   if (fa) {
     const [ax, ay] = m.toScreen(fa[0] / 1000, fa[1] / 1000), [bx, by] = m.toScreen(fa[2] / 1000, fa[3] / 1000);
     g.save(); g.strokeStyle = 'rgba(249,115,22,.9)'; g.lineWidth = 2; g.setLineDash([10, 6]);
@@ -2327,9 +2335,11 @@ async function recenterSetup() {
   if (r && (r.proj.lat0 !== S.setup.map.lat0 || r.proj.lon0 !== S.setup.map.lon0)) {
     S.detached = true; S.frames = []; S.lastFrameCount = -1;
     map.setRaster(null); map.setPPI(null); S.rasterInfo = null; S.ppiInfo = null;
-  }
+    $('rpTime').textContent = ''; $('rpSlider').max = 0;
+  } else if (r) S.detached = false;             // back at the run's own place: its frames again
   if (S.snd && S.snd.south !== southern()) await loadSounding(S.setup.sounding);      // across the equator: its numbers again
   S.centered = false; S.mapKey = ''; await reloadMap();
+  showFrame();                                  // the sea temperature map: again for the new place
 }
 
 // the tornado zoom by a click on a storm: its inner (finest) box at the size set beside the tool (each detail keeps its
@@ -2519,12 +2529,12 @@ function renderBrushes() {
   const el = $('brushList');
   if (!el) return;
   el.innerHTML = brushList().map((b, i) => `<div class="item"><div>Stroke ${i + 1} <span class="meta">${b.back > 0 ? 'backed ' + +b.back + '°' : b.back < 0 ? 'veered ' + -b.back + '°' : 'same direction'}` +
-    `, ${b.add >= 0 ? '+' : ''}${esc(b.add)} m/s below ${esc(b.depth)} m, ${b.radius / 1000} km wide</span></div>` +
+    `, ${b.add >= 0 ? '+' : ''}${esc(b.add)} m/s below ${esc(b.depth)} m, ${2 * b.radius / 1000} km wide</span></div>` +
     `<button data-brush="${i}" title="Remove this stroke">${ico('x')}</button></div>`).join('');
 }
 
 function drawBrushes(g, m) {
-  const list = (S.run && S.run.settings && S.run.settings.wind_brushes) || S.setup.wind_brushes || [];
+  const list = (runActive() && S.run.settings && S.run.settings.wind_brushes) || S.setup.wind_brushes || [];
   for (const b of list) {
     const pts = b.points.map(([x, y]) => m.toScreen(x / 1000, y / 1000));
     const wpx = Math.max(4, 2 * b.radius / 1000 * m.scale);
@@ -2563,7 +2573,7 @@ async function placePocket(x, y) {
   if (v === '__current__') {
     if (!S.setup.sounding) { notify('Load a sounding first.'); return; }
     spec = JSON.parse(JSON.stringify(S.setup.sounding));
-    title = (S.snd && S.snd.title) || 'sounding';
+    title = (S.snd && S.snd.sounding && S.snd.sounding.title) || 'sounding';
   } else {
     spec = { file: v };
     title = sel.options[sel.selectedIndex].text;
@@ -2590,7 +2600,7 @@ function renderPockets() {
 }
 
 function drawPockets(g, m) {
-  const list = (S.run && S.run.settings && S.run.settings.sounding_pockets) || S.setup.sounding_pockets || [];
+  const list = (runActive() && S.run.settings && S.run.settings.sounding_pockets) || S.setup.sounding_pockets || [];
   for (const p of list) {
     const [cx, cy] = m.toScreen(p.x_km, p.y_km), r = p.radius_km * m.scale;
     g.save();
@@ -3105,6 +3115,7 @@ function bindUI() {
   $('lat0').onchange = $('lon0').onchange = async () => { readSetupFromForm(); if (!runActive()) await recenterSetup(); };
   $('domainMode').onchange = $('domainSize').oninput = $('domainMax').oninput = $('grid').onchange = showDomain;
   $('domainSizeY').oninput = $('domainShape').onchange = $('domainStill').onchange = showDomain;
+  $('domainSize').addEventListener('change', () => { $('domainSize').value = domainKm(); showDomain(); });
   for (const id of ['domainStill', 'domainMode', 'domainSize', 'domainSizeY', 'domainShape']) $(id).addEventListener('input', () => map.redraw());
   $('toolDomShape').onclick = () => { S.shapeDraft = []; setTool('domshape'); };
   $('refineRatio').onchange = () => $('refineRow').classList.toggle('hidden', !(+$('refineRatio').value));
@@ -3217,9 +3228,10 @@ function bindUI() {
     try { await requestStop(id); }
     catch(e) { notify('Could not stop this run. ' + e.message); }
   };
-  const applySpeedLimit = async (selEl, custEl) => {
+  const applySpeedLimit = async (selEl, custEl, picked) => {
     const isCust = selEl.value === 'custom';
     if (custEl) custEl.classList.toggle('hidden', !isCust);
+    if (isCust && custEl && (picked || !(+custEl.value > 0))) { custEl.focus(); return; }      // nothing typed yet: the limit stays
     const lim = isCust ? Math.max(0, +(custEl && custEl.value) || 0) : Math.max(0, +selEl.value || 0);
     if (S.setup) S.setup.speed_limit = lim;
     const otherSel = selEl === $('speed') ? $('liveSpeed') : $('speed');
@@ -3228,9 +3240,9 @@ function bindUI() {
     if (otherCust) { otherCust.value = custEl ? custEl.value : ''; otherCust.classList.toggle('hidden', !isCust); }
     if (S.run) await api('/api/run/speed', { limit: lim });
   };
-  $('speed').onchange = () => applySpeedLimit($('speed'), $('speedCustom'));
+  $('speed').onchange = () => applySpeedLimit($('speed'), $('speedCustom'), true);
   if ($('speedCustom')) $('speedCustom').onchange = $('speedCustom').oninput = () => applySpeedLimit($('speed'), $('speedCustom'));
-  if ($('liveSpeed')) $('liveSpeed').onchange = () => applySpeedLimit($('liveSpeed'), $('liveSpeedCustom'));
+  if ($('liveSpeed')) $('liveSpeed').onchange = () => applySpeedLimit($('liveSpeed'), $('liveSpeedCustom'), true);
   if ($('liveSpeedCustom')) $('liveSpeedCustom').onchange = $('liveSpeedCustom').oninput = () => applySpeedLimit($('liveSpeed'), $('liveSpeedCustom'));
   $('gridMotion').onchange = showGridMotion;
   $('gridApply').onclick = async () => {
@@ -3293,12 +3305,13 @@ function bindUI() {
   $('rpSlider').oninput = () => { S.live = false; $('rpLive').classList.remove('on'); S.frameIdx = +$('rpSlider').value; showFrame(); };
   $('rpPrev').onclick = () => step(-1);
   $('rpNext').onclick = () => step(1);
-  $('rpLive').onclick = () => { S.live = true; $('rpLive').classList.add('on'); S.frameIdx = S.frames.length - 1; $('rpSlider').value = S.frameIdx; showFrame(); };
+  $('rpLive').onclick = () => { goLive(); S.frameIdx = S.frames.length - 1; $('rpSlider').value = S.frameIdx; showFrame(); };
   $('rpPlay').onclick = togglePlay;
   document.addEventListener('keydown', e => {
+    if (document.querySelector('.modal:not(.hidden)')) return;      // a window is open: the page's keys wait
     if (e.code === 'KeyB' && e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); foldPanel(!panelFolded()); return; }
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-    if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+    if (e.code === 'Space' && !e.target.closest('button, a, summary, h3.fold')) { e.preventDefault(); togglePlay(); }
     if (e.code === 'ArrowLeft') step(-1);
     if (e.code === 'ArrowRight') step(1);
     if (e.code === 'Escape' && !(S.tool === 'ruler' && map.rulerClear())) setTool('pan');   // the ruler: clears first
@@ -3340,13 +3353,20 @@ function step(d) {
   showFrame();
 }
 
+function goLive() {
+  if (S.playing) togglePlay();
+  S.live = true; $('rpLive').classList.add('on');
+}
+
+let playSeq = 0;                                // one loop at a time: an older one stops itself
 function togglePlay() {
   S.playing = !S.playing;
+  const seq = ++playSeq;
   $('rpPlay').innerHTML = ico(S.playing ? 'pause' : 'play');
   if (S.playing) {
     S.live = false; $('rpLive').classList.remove('on');
     const tick = async () => {
-      if (!S.playing) return;
+      if (!S.playing || seq !== playSeq) return;
       if (S.frameIdx >= S.frames.length - 1) S.frameIdx = 0; else S.frameIdx++;
       $('rpSlider').value = S.frameIdx;
       await showFrame();

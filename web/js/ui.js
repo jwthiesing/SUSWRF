@@ -11,9 +11,18 @@ addEventListener('click', e => {
 function openModal(overlay) {
   overlay.classList.remove('hidden');
   const box = overlay.querySelector('.modal-box');
+  overlay.setAttribute('role', 'dialog'); overlay.setAttribute('aria-modal', 'true');
+  if (!overlay.hasAttribute('aria-labelledby')) overlay.setAttribute('aria-label', overlay.querySelector('.modal-head b').textContent);
+  box.tabIndex = -1; box.style.outline = 'none'; box.focus();      // Tab goes on inside it
   const clicked = performance.now() - lastClick.at < 3000;        // (the tornado list also opens by itself)
   box.style.transformOrigin = clicked ? `${lastClick.x - box.offsetLeft}px ${lastClick.y - box.offsetTop}px` : '';
 }
+
+// Tab stays in an open window: out of it onto the page behind, and it starts again in the window.
+addEventListener('focusin', e => {
+  const open = [...document.querySelectorAll('.modal:not(.hidden)')];
+  if (open.length && !e.target.closest('.ask') && !open.some(m => m.contains(e.target))) open.at(-1).querySelector('.modal-box').focus();
+});
 
 // The browser's boxes stopped the page's keys; so does a question here, and an open drop-down list (its keys come from
 // the option, not the select).  What the key does in the question or the list itself still happens.

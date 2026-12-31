@@ -341,8 +341,9 @@ const Chase = (() => {
   }
   // the towns' light pollution at the eye (render.js glowAt; Settings, Light pollution): every town of 500 or more
   // (the server's /api/cities: the Census places with their populations, on the run's map in km) brightens the sky by
-  // Walker's law, 0.01 P d^-2.5 x the natural sky (d km; no nearer than the town's own radius, ~0.012 sqrt(P) km:
-  // under its lights, not a point) -- glowZ overhead, the sum; glowA the domes low toward the towns farther than
+  // Walker's law, 0.01 P d^-2.5 x the natural sky (d km).  The law is for a town far off: near and over one its light
+  // comes from all round, so the distance is softened by d0 = 0.4 P^0.22 km, for 0.1 P^0.45 x the natural sky over its
+  // middle: 2 x over 1000 people, 50 x over a million (3.5.4.8 had 57 x over a village, day-bright) -- glowZ overhead, the sum; glowA the domes low toward the towns farther than
   // their own radius, by azimuth (16 sectors, each town's spread over its width seen from here, +~11 deg of glow).
   // Made again when the eye has moved 500 m (at most every second)
   const lp = { key: '', list: null, busy: false, at: 0, pos: null, z: 0, a: new Float32Array(16) };
@@ -367,7 +368,7 @@ const Chase = (() => {
       if (c.pop < 500) continue;                       // (listed for the sirens only)
       const dx = c.x - ex, dy = c.y - ey, d = Math.hypot(dx, dy);
       if (d > 250) continue;
-      const R = 0.012 * Math.sqrt(c.pop), Z = 0.01 * c.pop * Math.pow(Math.max(d, R, 0.5), -2.5);
+      const R = 0.012 * Math.sqrt(c.pop), d0 = 0.4 * Math.pow(c.pop, 0.22), Z = 0.01 * c.pop * Math.pow(d * d + d0 * d0, -1.25);
       lp.z += Z;
       if (d <= R) continue;
       // (its dome: brighter low down than overhead the farther it is, over its width seen from here)
@@ -405,9 +406,9 @@ const Chase = (() => {
       out.push({ p: [p[0] + f[0] * h, p[1] + f[1] * h, p[2] + f[2] * h + 0.15], d: norm3([f[0], f[1], f[2] - 0.07]), on: on ? 1 : 0 });
     };
     const c = st.car;
-    if (!st.spec) lamp(c.p, c.matrix, c.spec.dims[0], mine);     // (a spectator: no car of its own)
-    const me = st.spec ? activeActor() : st.foot || c;
-    const others = (st.lastOthers || []).map(o => ({ o, d: Math.hypot(o.p[0] - me.p[0], o.p[1] - me.p[1]) })).sort((a, b) => a.d - b.d).slice(0, 3);
+    if (!st.spec && !st.riding) lamp(c.p, c.matrix, c.spec.dims[0], mine);     // (a spectator: no car of its own)
+    const me = activeActor();
+    const others = (st.lastOthers || []).filter(o => !o.pas).map(o => ({ o, d: Math.hypot(o.p[0] - me.p[0], o.p[1] - me.p[1]) })).sort((a, b) => a.d - b.d).slice(0, 3);
     for (const { o } of others) if (o.q) lamp(o.p, CarPhys.qmat(o.q), (CarPhys.SPECS[o.kind] || CarPhys.SPECS.suv).dims[0], auto);
     return out;
   }
@@ -470,7 +471,7 @@ const Chase = (() => {
     // 3.4.8: a new run, a restarted one or a test drive taking over (or ending): the temporal clouds start afresh
     const rid = st.run ? st.run.run_id : null;
     if (rid && st.runSeen && rid !== st.runSeen) camCut(st.run.testdrive ? 'test drive' : 'new run');
-    if (rid && st.runSeen && rid !== st.runSeen) { probeLeave(); FieldProbes.clear(); }   // (another storm: the probes are gone)
+    if (rid && st.runSeen && rid !== st.runSeen) { probeLeave(); FieldProbes.clear(); MiniMap.reset(); }   // (another storm: the probes and its radar are gone)
     if (rid) st.runSeen = rid;
     await tg;
   }
@@ -579,12 +580,28 @@ const Chase = (() => {
   // answers the numbers glide.  st.fake overrides any of { wind [u, v] m/s, gust, t (deg C), rain (0..1 intensity),
   // tornado (0..1 roar) } for testing, from the console: Chase.st.fake = { wind: [30, 5], gust: 45, t: -3, rain: 0.8 }.
   const AIR_EVERY = 250, AIR_CALM = 1000;   // ms between asks: in a storm's patch, outside them
-  const ridingCar = () => (st.riding ? (st.lastOthers || []).find(o => o.id === st.riding) || null : null);
+  const ridingCar = () => (st.riding ? (st.lastOthers || []).find(o => o.id === st.riding && !o.pas) || null : null);
   // (a spectator: what it watches, else its free / tornado camera's point: specActor)
   const activeActor = () => (st.spec ? specActor() : ridingCar() || st.foot || st.car);
-  // what the storm, the roads, the buildings and the map load round: your car (riding or on foot too, as ever), a
-  // spectator's activeActor()
-  const base = () => (st.spec ? activeActor() : st.car);
+  // which way one of them faces (another chaser's car: by its orientation, no yaw is sent)
+  const headingOf = a => { if (Number.isFinite(a.yaw)) return a.yaw; const f = CarPhys.qmat(a.q)[0]; return Math.atan2(f[1], f[0]); };
+  // your car left far behind (a ride out, then on foot): nothing is loaded round it, so it is not stepped there
+  const carFar = () => { const a = activeActor(); return a !== st.car && Math.hypot(a.p[0] - st.car.p[0], a.p[1] - st.car.p[1]) > 3000; };
+  // the car another chaser rides in as a passenger (yours too), null for anyone in a car of their own or on foot
+  const hostOf = o => (!o.pas ? null : o.pas === Net.st.id ? (st.spec ? null : st.car) : watchedRaw(o.pas));
+  // the others as the map and the name tags show them: a passenger is with their driver, not at the car they left
+  // (the driver out on foot: the car is shown once, by the names of those still in it)
+  const onMap = () => {
+    const all = st.lastOthers || [], parked = new Set();
+    return all.flatMap(o => {
+      const h = hostOf(o);
+      if (!h) return [o];
+      if (!(h.f || (h === st.car && st.foot)) || parked.has(o.pas)) return [];
+      parked.add(o.pas);
+      return [{ ...o, name: all.filter(q => q.pas === o.pas).map(q => q.name).join(' + '), p: h.p, fp: null }];
+    });
+  };
+  const crewName = o => [o.name, ...(o.f ? [] : (st.lastOthers || []).filter(q => q.pas === o.id).map(q => q.name))].join(' + ');
   const air = { busy: false, now: null, err: '', grid: null, at: 0 };
   async function pollAir() {
     const c = activeActor();                    // the air where you are: on foot, riding, or in your car
@@ -656,7 +673,7 @@ const Chase = (() => {
     wx.humid += (humid - wx.humid) * Math.min(1, dt * 0.25);
     // a tornado's roar: closer than ~5 km, louder the stronger and nearer it is
     let roar = 0;
-    const c = st.spec ? activeActor() : st.car;
+    const c = activeActor();
     for (const t of tornadoes()) {
       const d = Math.hypot(t.x - c.p[0], t.y - c.p[1]), V = t.wind || [32, 43, 55, 67, 80, 95][Math.max(0, t.ef || 0)];
       roar = Math.max(roar, Math.max(0, Math.min(1, (5000 - d) / 4600)) ** 1.5 * Math.min(1, Math.max(0.3, V / 70)));
@@ -742,7 +759,7 @@ const Chase = (() => {
     return !(detailed() && WorldLink.ready() && WorldLink.pushOut(x, y, 1.5));
   }
   function sound(dt) {
-    if (st.spec) { specSound(dt); return; }
+    if (st.spec || st.riding) { specSound(dt); return; }
     const c = st.car, cyl = { suv: 6, sedan: 4, truck: 8 }[c.kind] || 6;
     const slip = Math.max(0, ...c.wheels.map(w => (w.contact ? w.slip || 0 : 0)));
     const rough = Math.max(0, ...c.wheels.map(w => (w.surf && w.surf.rough ? w.surf.rough * 12 : 0)));
@@ -764,7 +781,7 @@ const Chase = (() => {
     return Math.min(5000, Math.max([1000, 2500, 5000][weatherTier()], VOL_LOAD * elapsed));
   }
   async function loadVolume(force) {
-    const b0 = base();
+    const b0 = activeActor();
     if (st.volBusy || !b0 || (!force && document.hidden)) return;
     const x = b0.p[0] / 1000, y = b0.p[1] / 1000;
     let b = st.box;
@@ -851,7 +868,7 @@ const Chase = (() => {
             R > FAR_NEAR_KM + 10 ? { half: R, side: 160, nz: 24 } : null];
   }
   async function loadFar() {
-    const b0 = base();
+    const b0 = activeActor();
     if (farBusy || !b0 || !st.run || document.hidden) return;
     const budget = policy();
     if (budget && (st.volBusy || budget.starting)) return;
@@ -950,6 +967,7 @@ const Chase = (() => {
     // chase mode's own buildings and trees (hidden under the detailed map, so not hit there)
     const otherCarSolid = (x, y, z) => {
       for (const o of st.lastOthers || []) {
+        if (o.pas) continue;                            // (a passenger's own car is not there: not drawn, not hit)
         const hit = st.car.probeOtherCar(x, y, z, o);
         if (hit) return hit;
       }
@@ -999,8 +1017,8 @@ const Chase = (() => {
       st.spec = specState(sx, sy);
       st.spec.free.p[2] = surfAt(sx, sy).h + 250;
       camCut('start'); Object.assign(st.cam, { yaw: s.none ? 0 : Math.atan2(s.y - sy, s.x - sx), look: 0, pitch: 0.06, eye: null });
-      say(s.none ? 'Spectating · no storm in the run yet · free camera (C) · , . to watch a chaser'
-                 : `Spectating · free camera ahead of ${s.what} · , . to watch a chaser · C: camera`, 5000);
+      say(s.none ? 'Spectating · no storm in the run yet · free camera (C) · [,] [.] to watch a chaser'
+                 : `Spectating · free camera ahead of ${s.what} · [,] [.] to watch a chaser · C: camera`, 5000);
     } else {
       // where to start: ahead of the storm on its inflow side (12 km, or 4 km: close), or a spot picked on the map
       const mode = $('spawn').value;
@@ -1034,7 +1052,7 @@ const Chase = (() => {
     // the streaming (network) on its own clock, not the frames'
     const stream = () => {
       if (document.hidden && !st.waitGround) return;
-      const c = base();                         // (a spectator: what it watches, or its camera's point)
+      const c = activeActor();                  // (a spectator: what it watches, or its camera's point)
       if (st.waitGround) {
         if (!st.volBusy) loadVolume(true);
         say(`Loading the storm and the model's ground… ${Math.round((performance.now() - st.waitT) / 1000)} s${performance.now() - st.waitT > 8000 ? ' (the model is in a long step)' : ''}`, 1500);
@@ -1074,7 +1092,9 @@ const Chase = (() => {
     setInterval(() => {
       if (st.spec) { Net.tick(null, { watch: st.spec.mode === 'follow' ? st.spec.target : null, name: st.name }); return; }
       if (!st.car) return;
-      const c = st.car, hg = c.p[2] - surfAt(c.p[0], c.p[1]).h, f = st.foot;
+      const c = st.car, f = st.foot;
+      if (!carFar()) st.carHg = c.p[2] - surfAt(c.p[0], c.p[1]).h;          // (far from it: its ground is not loaded)
+      const hg = st.carHg;
       const r2 = v => Math.round(v * 100) / 100;
       const fs = !st.riding && f ? [f.p[0], f.p[1], f.p[2] - surfAt(f.p[0], f.p[1]).h, f.yaw, f.phase % 1000, f.gait, f.down, f.lean, f.leanDir || 0, f.air ? 1 : 0, f.speed].map(r2) : null;
       const nt = st.night || { dayK: 1 };
@@ -1164,7 +1184,7 @@ const Chase = (() => {
       const k = Math.min(1, snow.blow / 8), L = 0.1 + 0.85 * night.dayK, me = activeActor();
       return k < 0.02 ? null : { k: 0.75 * k, gz: surfAt(me.p[0], me.p[1]).h, wind: [wx.u, wx.v], col: [0.86 * L, 0.89 * L, 0.93 * L] };
     }
-    const me = st.spec ? activeActor() : st.foot || st.car, sf = surfAt(me.p[0], me.p[1]);
+    const me = activeActor(), sf = surfAt(me.p[0], me.p[1]);
     const name = Object.keys(SURF).find(k => SURF[k] === sf.s) || 'grass';
     const W = Math.hypot(wx.u, wx.v), dry = 1 - 0.85 * Math.min(1, st.wet * 1.2 + wx.rainI);
     // (kept subtle, the user 2026-11-10: from ~12 m/s, 55% as thick; the tornado's own dust cloud is the
@@ -1192,9 +1212,13 @@ const Chase = (() => {
   // F: out of the car by the driver's door (stopped or nearly), and back in when close to yours OR into another player's car as passenger!
   function rideIn(other) {
     if (!other) return;
-    st.riding = other.id;
+    if (!st.spawned && !st.spec) { say('Your car is still being placed on a road: ride along once it is there', 2500); return; }
+    if (other.pas) { say(`${other.name} is a passenger: ride along with the driver`, 2500); return; }
+    const from = activeActor().p;
+    st.riding = other.id; st.at = other.p;
     st.foot = null;
     const M = CarPhys.qmat(other.q || [0, 0, 0, 1]), yaw = Math.atan2(M[0][1], M[0][0]);
+    if (Math.hypot(other.p[0] - from[0], other.p[1] - from[1]) > 5000) farJump();
     camCut('ride along'); Object.assign(st.cam, { yaw, look: 0, pitch: 0, eye: null });
     say(`Riding as passenger with ${other.name} · C: switch view (passenger seat / chase / hood) · F: get out`, 5000);
   }
@@ -1203,7 +1227,7 @@ const Chase = (() => {
     const c = st.car;
     if (!c || !st.spawned || st.spec) return;
     if (st.riding) {
-      const host = ridingCar();
+      const host = ridingCar(), far = carFar();
       st.riding = null;
       if (host && Math.hypot(host.v ? host.v[0] : 0, host.v ? host.v[1] : 0) <= 5) {
         const S = CarPhys.SPECS[host.kind] || c.spec, M = CarPhys.qmat(host.q || [0, 0, 0, 1]);
@@ -1213,7 +1237,8 @@ const Chase = (() => {
         st.footCtl = { dir: [0, 0], run: false, jump: false };
         camCut('on foot'); Object.assign(st.cam, { yaw, look: 0, pitch: 0, eye: null });
         say(`Got out of ${host.name}'s vehicle (on foot)`, 2500);
-      } else {
+      } else if (far) teleport(c.p[0], c.p[1]);           // (back to your car: its roads are to come in again)
+      else {
         camCut('on foot'); Object.assign(st.cam, { yaw: c.yaw, look: 0, pitch: 0, eye: null });
         say('Back in your car', 1500);
       }
@@ -1231,7 +1256,7 @@ const Chase = (() => {
       const f = st.foot, dOwn = Math.hypot(f.p[0] - c.p[0], f.p[1] - c.p[1]);
       let nearOther = null, dBest = 6.5;
       for (const o of st.lastOthers || []) {
-        if (!o.p || o.pas === Net.st.id) continue;
+        if (!o.p || o.pas) continue;
         const d = Math.hypot(f.p[0] - o.p[0], f.p[1] - o.p[1]);
         if (d < dBest) { dBest = d; nearOther = o; }
       }
@@ -1240,6 +1265,7 @@ const Chase = (() => {
         return;
       }
       if (dOwn > c.spec.dims[0] / 2 + 2) {
+        if (carFar()) { st.foot = null; teleport(c.p[0], c.p[1]); return; }      // (out of a ride, too far to walk)
         say('Walk up to your car (or another chaser’s car) to get in', 1800);
         return;
       }
@@ -1484,8 +1510,10 @@ const Chase = (() => {
     if (st.probeCam) probeLeave();                    // (its probe is gone)
     if (st.foot && !st.riding) return footCamera(dt);
     const host = ridingCar();
+    if (host) st.at = host.p;                         // (where you were last: a driver who leaves is gone from the list)
     if (st.riding && !host) {
       st.riding = null;
+      if (Math.hypot(st.at[0] - st.car.p[0], st.at[1] - st.car.p[1]) > 3000) teleport(st.car.p[0], st.car.p[1]);
       say('Driver disconnected: back in your car', 2500);
     }
     return carCamera(dt, host,pose);
@@ -1567,6 +1595,7 @@ const Chase = (() => {
     }
     st.gLastH = raw.h + st.gShift;
   }
+  function farJump() { WorldLink.moved(); groundJump(); }          // the view tens of km on: another piece of the map
   function groundJump() { camCut('ground jump'); st.gOff = null; st.gBlend = null; st.gShift = 0; st.gPos = null; st.gLastH = NaN; }
 
   // ---------------------------------------------------------------- the frame
@@ -1575,10 +1604,10 @@ const Chase = (() => {
     const now = performance.now(), c = st.car;
     const dt = Math.min(.25, Math.max(0,(now-st.physicsAt)/1000));
     st.physicsAt = now;
-    if (!c || !st.spawned || st.spec || st.riding || st.waitGround || document.hidden) return;
+    if (!c || !st.spawned || st.spec || st.riding || st.waitGround || document.hidden || carFar()) return;
     if (!st.foot) input(dt);
     c.update(dt);
-    if (st.lastOthers?.length) c.collideCars(st.lastOthers);
+    if (st.lastOthers?.length) c.collideCars(st.lastOthers.filter(o => !o.pas));
     if (detailed() && WorldLink.ready()) WorldLink.collide(c);
   }
 
@@ -1623,8 +1652,8 @@ const Chase = (() => {
       }
       if (st.foot) footInput(dt);
     }
-    // the model's rain at the car (a spectator: where it watches): a wet road (the lowest levels' precipitation)
-    const here = sp ? activeActor() : c;
+    // the model's rain where you are (a spectator: where it watches): a wet road (the lowest levels' precipitation)
+    const here = activeActor();
     const pr = Render.sample ? Render.sample(here.p[0], here.p[1]) : 0;
     st.rain += (pr - st.rain) * Math.min(1, dt * 0.5);
     st.wet = Math.max(st.wet - dt / 600, Math.min(1, st.rain / 0.6));
@@ -1649,7 +1678,7 @@ const Chase = (() => {
     // detailed world's real terrain lies far below it in low country, and every frame there reset the car again
     // (the user: "spam teleported", 2026-11-09); and at most once every 3 s, whatever the cause
     const lost = !sp && (!isFinite(c.p[0]) || !isFinite(c.p[1]) || !isFinite(c.p[2]));
-    if (!sp && !st.waitGround && (lost || c.p[2] < surfAt(c.p[0], c.p[1]).h - 50) && now - (st.autoResetT || 0) > 3000) {
+    if (!sp && !st.waitGround && !carFar() && (lost || c.p[2] < surfAt(c.p[0], c.p[1]).h - 50) && now - (st.autoResetT || 0) > 3000) {
       st.autoResetT = now;
       resetCar();
     }
@@ -1828,14 +1857,14 @@ const Chase = (() => {
     if (w) return w.foot ? (st.cam.mode === 'chase' ? 'following' : 'their eyes') : ({ chase: 'chase view', hood: 'hood view', driver: 'passenger seat' }[st.cam.mode] || st.cam.mode);
     return st.spec.mode === 'tornado' ? 'tornado cam' : 'free camera';
   }
-  // the sound: the watched car's engine guessed from its speed (no revs are sent), nothing of the kind off a car
+  // the sound: the watched car's engine (or the one you ride in) guessed from its speed (no revs are sent), nothing of the kind off a car
   function specSound(dt) {
-    const w = specView(), car = w && w.car, S = car && CarPhys.SPECS[car.kind] || CarPhys.SPECS.suv;
+    const w = specView(), car = st.riding ? ridingCar() : w && w.car, S = car && CarPhys.SPECS[car.kind] || CarPhys.SPECS.suv;
     const v = car && car.v ? Math.hypot(car.v[0], car.v[1]) : 0;
     Sound.update({ rpm: car ? S.idle + (S.redline - S.idle) * Math.min(0.55, v / 70) : 0, idle: S.idle, redline: S.redline,
                    thr: car ? Math.min(0.5, v / 60) : 0, cyl: { suv: 6, sedan: 4, truck: 8 }[car && car.kind] || 6, speed: v, slip: 0, rough: 0,
                    wind: Math.hypot(wx.u, wx.v), gust: wx.gust, tornado: wx.roar, rain: wx.rainI, snow: wx.snow, hail: wx.hail,
-                   inside: specCab(), vol: st.vis.vol === undefined ? 0.7 : st.vis.vol, dt });
+                   inside: st.riding ? st.cam.mode !== 'chase' : specCab(), vol: st.vis.vol === undefined ? 0.7 : st.vis.vol, dt });
   }
   function specCamera(dt) {
     const S = st.spec;
@@ -1951,7 +1980,7 @@ const Chase = (() => {
     const M = o.q ? CarPhys.qmat(o.q) : null;
     camCut('watch chaser'); Object.assign(st.cam, { yaw: M ? Math.atan2(M[0][1], M[0][0]) : st.cam.yaw, look: 0, pitch: 0, eye: null });
     st.mmPan = null;
-    say(`${pre ? pre + ' · w' : 'W'}atching ${o.name} · C: camera · , . other chasers`, 3500);
+    say(`${pre ? pre + ' · w' : 'W'}atching ${o.name} · C: camera · [,] [.] other chasers`, 3500);
   }
   // , / . : the previous / next chaser (by id: a steady order)
   function specNext(dir, pre) {
@@ -2011,7 +2040,7 @@ const Chase = (() => {
     // (the picker is closed by now: its scale from the window it filled)
     const R = 14 * pick.km * 1000 / Math.max(innerWidth, innerHeight, 1);
     let best = null, bd = R;
-    for (const o of st.lastOthers || []) { const q = o.fp || o.p, d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < bd) { bd = d; best = o; } }
+    for (const o of onMap()) { const q = o.fp || o.p, d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < bd) { bd = d; best = o; } }
     if (best) specWatch(best.id); else specFlyTo(p[0], p[1]);
   }
   // a click on the minimap: a chaser there (10 px) watched, else a tornado (markers on) circled
@@ -2019,7 +2048,7 @@ const Chase = (() => {
     const r = st.mmRect, sc = r.S / (st.mapKm * 1000), [cx, cy] = mapCentre();
     const px = cx + (x - (r.x0 + r.S / 2)) / sc, py = cy - (y - (r.y0 + r.S / 2)) / sc, R = 10 / sc;
     let best = null, bd = R;
-    for (const o of st.lastOthers || []) { const q = o.fp || o.p, d = Math.hypot(q[0] - px, q[1] - py); if (d < bd) { bd = d; best = o; } }
+    for (const o of onMap()) { const q = o.fp || o.p, d = Math.hypot(q[0] - px, q[1] - py); if (d < bd) { bd = d; best = o; } }
     if (best) { specWatch(best.id); return; }
     for (const t of st.mmTors || []) if (Math.hypot(t.x - px, t.y - py) < R) { if (st.spec.mode !== 'tornado') specLookFrom(); specOrbit(t); return; }
   }
@@ -2061,7 +2090,7 @@ const Chase = (() => {
     g.font = '700 17px Segoe UI'; g.fillStyle = '#fff'; g.fillText(fitTxt(g, title, tw), x0 + 14, y0 - 76);
     g.font = '600 14px Segoe UI'; g.fillStyle = '#e8eef4'; g.fillText(fitTxt(g, sub, tw), x0 + 14, y0 - 52);
     g.font = '600 13px Segoe UI'; g.fillStyle = near && near.d < 5000 ? '#ffb3a8' : '#c9d4de'; g.fillText(fitTxt(g, tl, tw), x0 + 14, y0 - 30);
-    g.font = '11px Segoe UI'; g.fillStyle = '#8fa0b0'; g.fillText(`${keyLabel('KeyC')} camera · , . chaser · ${keyLabel('KeyG')} map · H menu`, x0 + 14, y0 - 12);
+    g.font = '11px Segoe UI'; g.fillStyle = '#8fa0b0'; g.fillText(`${keyLabel('KeyC')} camera · [,] [.] chaser · ${keyLabel('KeyG')} map · H menu`, x0 + 14, y0 - 12);
   }
   // on the minimap, where your car would be: a ring round whom you watch, else the camera and its view
   function specMap(g, P, x0, y0, S) {
@@ -2088,6 +2117,7 @@ const Chase = (() => {
     st.roleBusy = true;
     try { await Net.setRole(true); } catch (e) { say(`Could not switch to spectating: ${e.message}`, 3000); return; } finally { st.roleBusy = false; }
     const p = (ridingCar() || st.foot || st.car).p.slice(), rid = st.riding, eye = st.cam.eye;
+    probeLeave();                                     // (its view kept: Start driving came back to the probe's camera)
     st.foot = null; st.riding = null;
     if (Stations.route.on || Stations.route.pts) Stations.clear();
     st.spec = specState(p[0], p[1]);
@@ -2173,7 +2203,7 @@ const Chase = (() => {
     delete g.globalAlpha; g.globalAlpha = 1;             // (last frame's HUD opacity let go: the dashboard is drawn solid)
     g.setTransform(dpr * hs, 0, 0, dpr * hs, 0, 0); g.clearRect(0, 0, W, H);
     const project = (VP, G, p) => { const s = Render.project(VP, G, p); return s && [s[0] / hs, s[1] / hs]; };
-    const c = st.spec ? activeActor() : st.car, now = performance.now();     // (a spectator: distances from what it watches)
+    const c = activeActor(), own = st.car, now = performance.now();          // (distances and warnings: where you are)
     if (st.cam.mode === 'driver' && !st.foot && !st.spec) dash(g, W, H);
     radioCheck(c, now);                                // (heard in the cinematic view too)
     if (st.cinema) return;                             // V: the cinematic view, no HUD at all (the dashboard is the car's)
@@ -2190,16 +2220,16 @@ const Chase = (() => {
       g.strokeStyle = 'rgba(255,70,70,.9)'; g.lineWidth = 2;
       g.beginPath(); g.moveTo(s[0] - 8, s[1] - 14); g.lineTo(s[0], s[1] - 4); g.lineTo(s[0] + 8, s[1] - 14); g.stroke();
       g.font = '600 12px Segoe UI'; g.fillStyle = '#ffd0d0'; g.textAlign = 'center';
-      g.fillText(`T${t.id}${t.ef !== null && t.ef !== undefined ? ' EF' + t.ef : ''} · ${(d / 1000).toFixed(1)} km`, s[0], s[1] - 20);
+      g.fillText(`T${t.id}${t.ef !== null && t.ef !== undefined ? ' EF' + t.ef : ''} · ${fmtDist(d)}`, s[0], s[1] - 20);
     }
     // the other chasers' names and recent chat bubbles over their cars (Settings -> Player tags)
-    if (fr && st.vis.tags !== 'off') for (const o of st.lastOthers || []) {
+    if (fr && st.vis.tags !== 'off') for (const o of onMap()) {
       const at = o.fp ? [o.fp[0], o.fp[1], o.fp[2] - 0.4] : o.p;
       const s = project(fr.VP, fr.G, [at[0], at[1], at[2] + 2.4]);
       if (!s || s[0] < 0 || s[0] > W || s[1] < 0 || s[1] > H) continue;
-      const me = st.spec ? { p: view.eye } : st.foot || c, d = Math.hypot(at[0] - me.p[0], at[1] - me.p[1]);
+      const me = st.spec ? { p: view.eye } : c, d = Math.hypot(at[0] - me.p[0], at[1] - me.p[1]);
       g.font = '600 13px Segoe UI'; g.textAlign = 'center';
-      const label = `${o.name}${o.fp ? ' (on foot)' : ''} · ${d < 1000 ? Math.round(d) + ' m' : (d / 1000).toFixed(1) + ' km'}`;
+      const label = `${crewName(o)}${o.fp ? ' (on foot)' : ''} · ${fmtDist(d)}`;
       const w = g.measureText(label).width + 12;
       g.fillStyle = 'rgba(8,12,18,.55)'; roundRect(g, s[0] - w / 2, s[1] - 18, w, 20, 6); g.fill();
       g.fillStyle = `rgb(${o.color.map(v => Math.min(255, v + 90)).join(',')})`; g.fillText(label, s[0], s[1] - 4);
@@ -2217,13 +2247,15 @@ const Chase = (() => {
     // the speedo (a spectator: what it watches instead)
     if (st.spec) specHud(g, H);
     else {
-      const v = c.forwardSpeed, sp = st.units === 'mph' ? Math.abs(v) * 2.23694 : Math.abs(v) * 3.6;
+      const c = own, ride = ridingCar(), v = ride ? Math.hypot(ride.v[0], ride.v[1]) : c.forwardSpeed, sp = st.units === 'mph' ? Math.abs(v) * 2.23694 : Math.abs(v) * 3.6;
       const x0 = 18, y0 = H - 18;
       g.fillStyle = 'rgba(8,12,18,.55)'; roundRect(g, x0, y0 - 104, 250, 104, 10); g.fill();
       g.fillStyle = '#fff'; g.textAlign = 'left'; g.font = '700 46px Segoe UI';
       g.fillText(String(Math.round(sp)), x0 + 14, y0 - 48);
       g.font = '600 13px Segoe UI'; g.fillStyle = '#b8c4d0';
       g.fillText(st.units, x0 + 16 + g.measureText(String(Math.round(sp))).width * 46 / 13 + 6, y0 - 50);
+      if (ride) { g.font = '600 13px Segoe UI'; g.fillStyle = '#c9d4de'; g.fillText(fitTxt(g, `Riding with ${ride.name}`, 222), x0 + 14, y0 - 18); }
+      else {
       const gear = c.gear === -1 ? 'R' : c.gear === 0 ? 'N' : String(c.gear);
       g.font = '700 30px Segoe UI'; g.fillStyle = c.gear === -1 ? '#ffb347' : '#e8eef4'; g.textAlign = 'right';
       g.fillText(gear, x0 + 236, y0 - 50);
@@ -2237,6 +2269,7 @@ const Chase = (() => {
       g.fillText(`${surf}${st.wet > 0.3 ? ' · wet' : ''}${slide ? ' · sliding' : ''}`, x0 + 14, y0 - 16);
       g.textAlign = 'right'; g.fillStyle = '#8fa0b0';
       g.fillText(`${c.tc ? 'TC' : 'tc off'} ${c.abs ? 'ABS' : 'abs off'}`, x0 + 236, y0 - 16);
+      }
     }
     // the run and the nearest tornado
     const r = st.run;
@@ -2261,8 +2294,8 @@ const Chase = (() => {
     }
     let near = null;
     for (const t of tors) { const d = Math.hypot(t.x - c.p[0], t.y - c.p[1]); if (!near || d < near.d) near = { ...t, d }; }
-    if (near) lines.push(`Tornado ${near.id}${near.wind ? ` · ${Math.round(near.wind * 2.23694)} mph` : ''}${near.ef !== null && near.ef !== undefined ? ` (EF${near.ef})` : ''} · ${(near.d / 1000).toFixed(1)} km ${bearing(near.x - c.p[0], near.y - c.p[1])}`);
-    else if (marks) { const s = storm(); if (s) lines.push(`No tornado on the ground · ${s.what} ${(Math.hypot(s.x - c.p[0], s.y - c.p[1]) / 1000).toFixed(1)} km ${bearing(s.x - c.p[0], s.y - c.p[1])}`); }
+    if (near) lines.push(`Tornado ${near.id}${near.wind ? ` · ${Math.round(near.wind * 2.23694)} mph` : ''}${near.ef !== null && near.ef !== undefined ? ` (EF${near.ef})` : ''} · ${fmtDist(near.d)} ${bearing(near.x - c.p[0], near.y - c.p[1])}`);
+    else if (marks) { const s = storm(); if (s) lines.push(`No tornado on the ground · ${s.what} ${fmtDist(Math.hypot(s.x - c.p[0], s.y - c.p[1]))} ${bearing(s.x - c.p[0], s.y - c.p[1])}`); }
     {
       const W = Math.hypot(wx.u, wx.v), mph = st.units === 'mph', ws = x => Math.round(x * (mph ? 2.23694 : 3.6));
       const from = W > 0.5 ? COMPASS[Math.round(((Math.atan2(-wx.u, -wx.v) * 180 / Math.PI + 360) % 360) / 22.5) % 16] + ' ' : '';
@@ -2325,10 +2358,12 @@ const Chase = (() => {
     if (Roads.state.pending && !osmBusy) lines.push(`Fetching roads from OpenStreetMap (${Roads.state.pending} area${Roads.state.pending > 1 ? 's' : ''} to go)…`);
     if (st.volErr) lines.push(`Storm volume: ${st.volErr}`);
     if (st.glLost) lines.push('The graphics were reset (GPU driver): reload the page (F5) to draw the 3-D view again');
-    g.fillStyle = 'rgba(8,12,18,.5)'; roundRect(g, 14, 14, Math.max(...lines.map(l => g.measureText(l).width), 10) + 24, 12 + lines.length * 20, 8); g.fill();
+    const infoW = Math.max(...lines.map(l => g.measureText(l).width), 10) + 24, infoH = 12 + lines.length * 20;
+    g.fillStyle = 'rgba(8,12,18,.5)'; roundRect(g, 14, 14, infoW, infoH, 8); g.fill();
     lines.forEach((l, i) => { g.fillStyle = l.includes('TORNADO WARNING') ? '#ff6b6b' : '#e6edf3'; g.fillText(l, 26, 34 + i * 20); });
     if (!st.spec) probeBox(g, W, H, 34 + lines.length * 20, now);
-    g.textAlign = 'right'; g.font = '11px Segoe UI'; g.fillStyle = 'rgba(220,230,240,.7)';
+    g.textAlign = 'right'; g.font = '11px Segoe UI'; g.fillStyle = 'rgba(232,240,246,.95)';
+    g.shadowColor = 'rgba(0,0,0,.95)'; g.shadowBlur = 4;       // (over bright cloud as over a dark sky)
     // with the GPU the browser draws with (a laptop's browser is often on its integrated one) and at what size
     if (st.gpu === undefined) {
       const gl = Render.gl(), ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
@@ -2346,16 +2381,18 @@ const Chase = (() => {
       }
     }
     const glc = Render.gl() && Render.gl().canvas;
-    if (st.vis.perfLine !== 'off') g.fillText(`${Math.round(st.fps)} fps · ${st.gpu ? st.gpu + ' · ' : ''}${glc ? `${glc.width}×${glc.height} · ` : ''}${st.spec ? `${specCamName()} (${keyLabel('KeyC')}) · , . chaser` : `${st.cam.mode} camera (${keyLabel('KeyC')})`} · H: help${policy() ? ` · host profile ${hostCap()} fps cap` : ''}`, W - 16, 22);
+    if (st.vis.perfLine !== 'off') g.fillText(`${Math.round(st.fps)} fps · ${st.gpu ? st.gpu + ' · ' : ''}${glc ? `${glc.width}×${glc.height} · ` : ''}${st.spec ? `${specCamName()} (${keyLabel('KeyC')}) · [,] [.] chaser` : `${st.cam.mode} camera (${keyLabel('KeyC')})`} · H: help${policy() ? ` · host profile ${hostCap()} fps cap` : ''}`, W - 16, 22);
     // 3.4.8: Settings -> HUD -> Cloud diagnostics (developer): the temporal clouds' figures, under the line above
     if (st.vis.temporalDiag) temporalDiagLines(fr).forEach((l, i) => g.fillText(l, W - 16, 38 + i * 15));
+    g.shadowColor = 'transparent'; g.shadowBlur = 0;
     routeHud(g, W);
     Mesonet.draw(g, 14, H - 134 - Math.min(300, H - 330), Math.min(380, W * 0.42), Math.min(300, H - 330), st.units);
     if (st.msg && now < st.msgT) {
       g.font = '600 16px Segoe UI'; g.textAlign = 'center';
       const w = g.measureText(st.msg).width + 30;
-      g.fillStyle = 'rgba(8,12,18,.65)'; roundRect(g, W / 2 - w / 2, 60, w, 34, 8); g.fill();
-      g.fillStyle = '#fff'; g.fillText(st.msg, W / 2, 82);
+      g.fillStyle = 'rgba(8,12,18,.65)'; const y = W / 2 - w / 2 < 14 + infoW + 8 ? Math.max(60, 14 + infoH + 8) : 60;      // (a small window: under the box, not over it)
+      roundRect(g, W / 2 - w / 2, y, w, 34, 8); g.fill();
+      g.fillStyle = '#fff'; g.fillText(st.msg, W / 2, y + 22);
     }
     minimap(g, W, H, tors);
     radioBanner(g, W, now);                            // (after the minimap: the small ticker sits on top of it)
@@ -2553,7 +2590,7 @@ const Chase = (() => {
     }
     return mmCache;
   }
-  function mapCentre() { const c = base(); return st.mmPan || [c.p[0], c.p[1]]; }
+  function mapCentre() { const c = activeActor(); return st.mmPan || [c.p[0], c.p[1]]; }
   function mapButtons() {
     const r = st.mmRect;
     if (!r) return [];
@@ -2581,7 +2618,7 @@ const Chase = (() => {
     }
     st.mapKm = km;
   }
-  const inMap = (x, y) => { const r = st.mmRect; return r && x >= r.x0 && x <= r.x0 + r.S && y >= r.y0 && y <= r.y0 + r.S; };
+  const inMap = (x, y) => { const r = st.mmRect; return r && !st.cinema && x >= r.x0 && x <= r.x0 + r.S && y >= r.y0 && y <= r.y0 + r.S; };
   const mapBtnAt = (x, y) => mapButtons().find(b => x >= b.x && x <= b.x + b.b && y >= b.y && y <= b.y + b.b);
   function mapClick(id) {
     if (id === 'in') zoomMap(1 / 1.6);
@@ -2609,12 +2646,12 @@ const Chase = (() => {
     if (d < s.d) { s.d = d; s.x = px; s.y = py; s.k = k; s.id = id; }
   }
   function rulerAt(x, y) {
-    const r = st.mmRect, sc = r.S / (st.mapKm * 1000), c = st.mmPan || base().p, s = ruler.snap;
+    const r = st.mmRect, sc = r.S / (st.mapKm * 1000), c = st.mmPan || activeActor().p, s = ruler.snap;
     s.X = c[0] + (x - (r.x0 + r.S / 2)) / sc; s.Y = c[1] - (y - (r.y0 + r.S / 2)) / sc; s.d = 64 / (sc * sc);   // (8 px)
     s.x = s.X; s.y = s.Y; s.k = ''; s.id = null;
     if (!st.spec) rulerNear(st.car.p[0], st.car.p[1], 'car', null);
     for (const t of st.mmTors || []) rulerNear(t.x, t.y, 'tor', t.id);
-    for (const o of st.lastOthers || []) { const q = o.fp || o.p; rulerNear(q[0], q[1], 'o', o.id); }
+    for (const o of onMap()) { const q = o.fp || o.p; rulerNear(q[0], q[1], 'o', o.id); }
     return s;
   }
   function rulerAdd(x, y) {
@@ -2626,7 +2663,7 @@ const Chase = (() => {
   function rulerLive(p) {
     if (p.k === 'car') { if (st.car && !st.spec) { p.x = st.car.p[0]; p.y = st.car.p[1]; } }
     else if (p.k === 'tor') { for (const t of tornadoes()) if (t.id === p.id) { p.x = t.x; p.y = t.y; break; } }
-    else if (p.k === 'o') { for (const o of st.lastOthers || []) if (o.id === p.id) { const q = o.fp || o.p; p.x = q[0]; p.y = q[1]; break; } }
+    else if (p.k === 'o') { for (const o of st.lastOthers || []) if (o.id === p.id) { const q = hostOf(o)?.p || o.fp || o.p; p.x = q[0]; p.y = q[1]; break; } }
   }
   const brgTxt = (dx, dy) => { const b = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360; return `${Math.round(b) % 360}° ${COMPASS[Math.round(b / 22.5) % 16]}`; };
   const fmtEta = s => (s < 60 ? '<1 min' : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${String(Math.round(s / 60) % 60).padStart(2, '0')} min`);
@@ -2802,11 +2839,16 @@ const Chase = (() => {
     // the car (at the edge, pointing, when the map is dragged away from it); a spectator: where it watches from
     if (st.spec) specMap(g, P, x0, y0, S);
     else {
-      let s = P(c.p[0], c.p[1]);
+      const me = activeActor(), yaw = headingOf(me);
+      if (st.foot && !st.riding) {
+        const q = P(c.p[0], c.p[1]);
+        g.fillStyle = '#4fc3ff'; g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.fillRect(q[0] - 4, q[1] - 4, 8, 8); g.strokeRect(q[0] - 4, q[1] - 4, 8, 8);
+      }
+      let s = P(me.p[0], me.p[1]);
       const away = s[0] < x0 || s[0] > x0 + S || s[1] < y0 || s[1] > y0 + S;
       s = [Math.max(x0 + 10, Math.min(x0 + S - 10, s[0])), Math.max(y0 + 10, Math.min(y0 + S - 10, s[1]))];
       g.save();
-      g.translate(s[0], s[1]); g.rotate(-c.yaw);
+      g.translate(s[0], s[1]); g.rotate(-yaw);
       g.globalAlpha = away ? 0.6 : 1;
       g.fillStyle = '#4fc3ff'; g.strokeStyle = '#fff'; g.lineWidth = 1.5;
       g.beginPath(); g.moveTo(9, 0); g.lineTo(-6, 6); g.lineTo(-3, 0); g.lineTo(-6, -6); g.closePath(); g.fill(); g.stroke();
@@ -2852,7 +2894,7 @@ const Chase = (() => {
     return [s.x + dx * dist, s.y + dy * dist];
   }
   function openPicker(msg) {
-    const c = st.spec ? activeActor() : st.car, s = storm(), driving = c && (st.spawned || !!st.spec);
+    const c = st.car ? activeActor() : null, s = storm(), driving = c && (st.spawned || !!st.spec);
     const at = driving ? [c.p[0], c.p[1]] : s ? [s.x, s.y] : [0, 0];
     Object.assign(pick, { open: true, cx: at[0], cy: at[1], km: driving ? 40 : 90, drag: null, hover: null });
     $('pickMsg').textContent = msg;
@@ -2918,8 +2960,8 @@ const Chase = (() => {
     }
     remoteMap(g, P);
     if (st.car && st.spawned && !st.spec) {
-      const q = P(st.car.p[0], st.car.p[1]);
-      g.save(); g.translate(q[0], q[1]); g.rotate(-st.car.yaw);
+      const me = activeActor(), q = P(me.p[0], me.p[1]);
+      g.save(); g.translate(q[0], q[1]); g.rotate(-headingOf(me));
       g.fillStyle = '#4fc3ff'; g.strokeStyle = '#fff'; g.lineWidth = 1.5;
       g.beginPath(); g.moveTo(10, 0); g.lineTo(-7, 7); g.lineTo(-3, 0); g.lineTo(-7, -7); g.closePath(); g.fill(); g.stroke();
       g.restore();
@@ -2975,6 +3017,7 @@ const Chase = (() => {
     if (st.foot) { say('Get back in the car (F) to teleport', 2000); return; }
     const c = st.car;
     if (!c) return;
+    st.riding = null;                                 // (from a ride: your own car goes there, with you in it)
     const s = storm(), yaw = s ? Math.atan2(s.y - y, s.x - x) : c.yaw;
     WorldLink.moved();
     groundJump();
@@ -3010,9 +3053,16 @@ const Chase = (() => {
     if (!mounts.has(kind)) mounts.set(kind, new CarPhys.Car(kind, () => ({ h: 0, n: [0, 0, 1], ...SURF.asphalt })).wheels.map(w => w.mount));
     return mounts.get(kind);
   }
+  // whom you ride with or watch went somewhere else at once (net.js cut): the ground and the map there, not a flight
+  function rideJump() {
+    const id = st.spec ? specCarId() : st.riding, o = id ? watchedRaw(id) : null, was = st.rideCut;
+    st.rideCut = o ? { id, cut: o.cut } : null;
+    if (o && was && was.id === id && was.cut !== o.cut) { farJump(); st.cam.eye = null; }
+  }
   function remoteCars() {
     const list = Net.others();
     st.lastOthers = list;
+    rideJump();
     return list.map(o => {
       const kind = CarPhys.SPECS[o.kind] ? o.kind : 'suv', M = CarPhys.qmat(o.q), up = M[2], m = wheelMounts(kind);
       // set on our own ground at the height they are above theirs (older pages send no hg: as sent)
@@ -3061,11 +3111,11 @@ const Chase = (() => {
     g.globalAlpha = 1;
   }
   function remoteMap(g, P) {
-    for (const o of st.lastOthers || []) {
+    for (const o of onMap()) {
       const s = o.fp ? P(o.fp[0], o.fp[1]) : P(o.p[0], o.p[1]);
       g.fillStyle = `rgb(${o.color.join(',')})`; g.strokeStyle = '#fff'; g.lineWidth = 1.5;
       g.beginPath(); g.arc(s[0], s[1], 5, 0, 7); g.fill(); g.stroke();
-      g.font = '600 10px Segoe UI'; g.fillStyle = '#fff'; g.textAlign = 'left'; g.fillText(o.name, s[0] + 7, s[1] + 3);
+      g.font = '600 10px Segoe UI'; g.fillStyle = '#fff'; g.textAlign = 'left'; g.fillText(crewName(o), s[0] + 7, s[1] + 3);
     }
   }
   // the internet link's part of the Multiplayer tab
@@ -3147,10 +3197,11 @@ const Chase = (() => {
     for (const b of el.querySelectorAll('[data-go]')) b.onclick = () => {
       if (st.foot) { say('Get back in the car (F) to teleport', 2000); return; }
       st.riding = null;
-      const o = (st.lastOthers || []).find(o => o.id === +b.dataset.go);
-      if (!o || !st.car) return;
-      const M = CarPhys.qmat(o.q), yaw = Math.atan2(M[0][1], M[0][0]);
-      place(o.p[0] - Math.cos(yaw) * 25, o.p[1] - Math.sin(yaw) * 25, yaw);
+      const o = watchedRaw(+b.dataset.go), h = o && (hostOf(o) || o);
+      if (!h || !st.car) return;
+      const M = CarPhys.qmat(h.q), yaw = Math.atan2(M[0][1], M[0][0]), x = h.p[0] - Math.cos(yaw) * 25, y = h.p[1] - Math.sin(yaw) * 25;
+      if (Math.hypot(x - st.car.p[0], y - st.car.p[1]) > 3000) { teleport(x, y); return; }     // (their roads are not in yet)
+      place(x, y, yaw);
       say(`Behind ${o.name}`, 1500);
     };
   }
@@ -3615,7 +3666,7 @@ const Chase = (() => {
     window.addEventListener('mousemove', e => {
       if (document.pointerLockElement === hudEl) { lockLook(e); return; }
       if (ruler.on) ruler.hover = local(e);
-      if (mapDrag) {
+      if (mapDrag && !st.cinema) {
         const dx = e.clientX - mapDrag.x, dy = e.clientY - mapDrag.y, sc = st.mmRect.S / (st.mapKm * 1000);
         if (Math.abs(dx) + Math.abs(dy) > 3) mapDrag.moved = true;
         if (mapDrag.moved) st.mmPan = [mapDrag.c[0] - dx / sc, mapDrag.c[1] + dy / sc];

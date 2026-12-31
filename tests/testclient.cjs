@@ -1,7 +1,7 @@
 const fs=require('fs'), vm=require('vm'),assert=require('assert');
 let time=0,lag=100;
 const window={addEventListener(){}};
-const env={window, location:{hostname:'remote.test',search:''},URLSearchParams,performance:{now:()=>time},console,fetch:async(path,opt)=>{
+const env={window, location:{hostname:'remote.test',search:''},URLSearchParams,AbortSignal,performance:{now:()=>time},console,fetch:async(path,opt)=>{
  time+=lag;return {ok:true,json:async()=>({hosting:true,players:[],spectators:[],chat:[],now:time/1000,sync_ms:1})}
 }};
 vm.runInNewContext(fs.readFileSync('web/js/chase/net.js','utf8'),env);

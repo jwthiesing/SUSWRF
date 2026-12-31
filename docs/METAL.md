@@ -132,12 +132,16 @@ largest value is compared with that, not with its own (`ysu_column`'s dqc: 4e-31
 **Stores that change nothing.** A missing store does not show where the value was there already. Fields the kernel may write that did not change get a second launch
 with those fields moved by 1/64; a kernel that did nothing at all gets one with inputs far from the storm's. What still does not change is listed: nothing is known of it.
 
+**Arrays reached by address.** RUC's soil code gets a table of 847 addresses (`ptrs`) instead of arguments. The check compares the memory behind each, with the name and type
+the source gives it (`#define a7 ((bool*)ptrs[7])`); memory without one is read as floats. Zero words there are not nudged as tiny floats: they could be flags. Rounding is looked for in up to
+`NUDGES * ROUNDS` launches, as long as cells remain.
+
 **The result** is `runtime/cache/metal/check-KEY.json`; the key: macOS build, GPU, the translator, shims, runtime and comparison (hash), ArWen's version, numerics settings.
 Another key means the check is due; until it has run, the last key's list of wrong kernels goes on. A wrong kernel runs on the processor from then on, with a warning in the
 log at each start. A kernel launched on the GPU that was never checked is logged once and listed in `kernels.report()`. By name: another grid size makes other
 texts of some kernels (`calc_p_alpha`), and those are not checked again.
 
-**Not covered.** `beam_block` (radar over terrain), `relax_target3d` (fronts, sounding pockets; compared as whole storms, below), every physics suite and Thompson (`--suite ID` adds a storm with one; of the Thompson, YSU, Noah and RRTMG suite only the first minute has been checked: 120 kernels right, 6 did nothing; that was before `cheaper` in `cu2msl.py` and before Noah moved to the processor),
+**Not covered.** `beam_block` (radar over terrain), `relax_target3d` (fronts, sounding pockets; compared as whole storms, below), the physics suites unless named (`--suite ID` adds a storm with one),
 `wrf_smag_surface_scalars` (does nothing in these runs), the radar's, maps' and cloud's single kernels (tests/test_metal_radar.py compares them with the array operations they stand for), `ops.py`'s plain operations (tests/test_metal.py compares them with
 NumPy). A store whose change is under the field's own rounding cannot be seen to be missing. The compare is with the processor's binary32 build, not with binary64.
 

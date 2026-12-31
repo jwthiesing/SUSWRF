@@ -5,6 +5,8 @@ A field is one array the kernel was given: never one number for a kernel, where 
 from __future__ import annotations
 
 import ctypes
+import functools
+import re
 
 import numpy as np
 
@@ -81,6 +83,26 @@ def _span(field) -> int:
     return sum((n - 1) * s for n, s in zip(field[3], field[4])) + field[2].itemsize
 
 
+@functools.lru_cache(maxsize=16)
+def _declared(code: str) -> dict:
+    """{index: (name, type)} of the arrays a kernel's source names in a table of addresses: ``#define a7 ((bool*)ptrs[7])`` (RUC's scratch)."""
+    return {int(n): (name, ty) for name, ty, n in re.findall(r"#define\s+(\w+)\s+\(\(\s*(\w+)\s*\*\s*\)\s*ptrs\[(\d+)\]\s*\)", code)}
+
+
+def _types(f, names, args) -> dict:
+    """{address: (name, dtype)} of the memory behind a table ``ptrs``, where the source says what is there.  One address can go by several
+    names (work space used again): it has a type if they agree."""
+    table = next((a for n, a in zip(names, args) if n == "ptrs" and isinstance(a, np.ndarray) and a.dtype.kind == "u" and a.itemsize == 8), None)
+    said = _declared(f._module.code) if table is not None else {}
+    out, table = {}, np.asarray(table).ravel() if said else ()
+    for k, p in enumerate(table):
+        name, ty = said.get(k, ("", ""))
+        dt = {"real": np.float32, "float": np.float32, "bool": np.uint8}.get(ty)
+        was = out.get(int(p))
+        out[int(p)] = (was[0], dt if was[1] == dt else None) if was else (name, dt)
+    return {p: (n, np.dtype(d)) for p, (n, d) in out.items() if d is not None}
+
+
 class Side:
     """The memory a launch can reach: every block it is given, those in structs and tables too."""
 
@@ -112,11 +134,14 @@ class Side:
             n = (self.regions[p].size - at) // dt.itemsize
             if n > 0:
                 self.fields.append((f"{name} (past its shape)", p, dt, (n,), (dt.itemsize,), False, at))
+        types = _types(f, names, args)
         starts = sorted(ptrs.keys() | here)                                 # (RUC's scratch is one block with an address for each array in it)
         for k, p in enumerate(sorted(ptrs.keys() - here)):                  # named by nothing: words, read as binary32, up to the next address
             n = min([self.regions[p].size] + [q - p for q in starts if q > p][:1]) // 4
             if n:
-                self.fields.append((f"address {k}", p, np.dtype(np.float32), (n,), (4,), ptrs[p], 0))
+                name, dt = types.get(p, (f"address {k}", np.dtype(np.float32)))
+                n = n * 4 // dt.itemsize
+                self.fields.append((name, p, dt, (n,), (dt.itemsize,), ptrs[p], 0))
 
     def save(self) -> dict:
         return {p: r.copy() for p, r in self.regions.items()}

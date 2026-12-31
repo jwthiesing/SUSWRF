@@ -147,7 +147,8 @@ def _poll_frames(sim, lat, lon) -> list:
         if t <= now:
             begin = _dt_utc(m[2] + m[3]).timestamp() - sim.start_ms / 1000.0
             out.append((polling.begins(vols, k, r.volume_seconds), begin + r.volume_seconds))
-    return out[-polling.LISTED:]
+    # and the next volume, which GR2Analyst may get before it reads the plots again: the newest until then
+    return out[-polling.LISTED:] + ([(vols[-1][1] + 1.0, math.inf)] if out else [])
 
 
 def _dt_utc(s: str):

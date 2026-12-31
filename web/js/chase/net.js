@@ -27,8 +27,8 @@ const Net = (() => {
   }
   window.ChaseAuth = () => (st.token ? { 'X-Chase-Token': st.token } : {});
 
-  async function post(path, body) {
-    const r = await fetch(path, { priority: path === '/api/c/sync' ? 'high' : 'auto', method: 'POST', headers: { 'Content-Type': 'application/json', ...window.ChaseAuth() }, body: JSON.stringify(body) });
+  async function post(path, body, signal) {
+    const r = await fetch(path, { signal, priority: path === '/api/c/sync' ? 'high' : 'auto', method: 'POST', headers: { 'Content-Type': 'application/json', ...window.ChaseAuth() }, body: JSON.stringify(body) });
     let d = null;
     try { d = await r.json(); } catch (e) { d = null; }
     if (!r.ok) throw new Error((d && d.error) || `${r.status}`);
@@ -68,7 +68,8 @@ const Net = (() => {
       return true;
     }
     const d = await post('/api/c/chat', { text: clean });
-    if (d && d.msg) ingestChat([d.msg]);
+    // (one before it still on its way: the next sync brings both, in order)
+    if (d && d.msg && d.msg.id === st.chatSeq + 1) ingestChat([d.msg]);
     return !!(d && d.ok);
   }
 
@@ -121,7 +122,10 @@ const Net = (() => {
   const r2 = v => Math.round(v * 100) / 100, r4 = v => Math.round(v * 1e4) / 1e4;
   // our car out, theirs in; a spectator (car null): only whom it watches (me.watch) and its name
   async function tick(car, me) {
-    if (!st.joined || performance.now() - st.last < RATE) return;
+    const now = performance.now();
+    if (now - tickAt > 3000) wokeAt = now;              // (the tab was asleep: the host gets a chance to answer first)
+    tickAt = now;
+    if (!st.joined || now - st.last < RATE) return;
     connect();
     if (st.busy && socket?.readyState !== 1) return;
     st.last = performance.now();
@@ -145,6 +149,7 @@ const Net = (() => {
   }
   // Outbound samples do not wait for a round trip. Only keep send times,
   // never a queue of old vehicle positions.
+  let rosterAt = 0, tickAt = 0, wokeAt = 0;            // when the last list of players came in, the last tick, the last wake-up
   let socket = null, retry = 0, seq = 0, accepted = -1, jitter = 0, prevRTT = null;
   const pending = new Map();
   function disconnect() {
@@ -156,7 +161,7 @@ const Net = (() => {
   function connect() {
     if (typeof WebSocket === 'undefined' || !st.token) return;
     const now = performance.now();
-    if (socket && now - (st.pendingAt ?? now) > 6000) { disconnect(); retry = now + 15000; }
+    if (socket && now - (st.pendingAt ?? now) > 6000) { st.err = 'no answer from the host'; disconnect(); retry = now + 15000; }
     if (socket || now < retry) return;
     try {
       const ws = socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/c/socket');
@@ -193,14 +198,14 @@ const Net = (() => {
     }
     st.busy = true;
     try {
-      const d = await post('/api/c/sync', body);
+      const d = await post('/api/c/sync', body, AbortSignal.timeout(6000));
       if (token === st.token) receive(d,t0,id);
-    } catch (e) { if (id > accepted) st.err = e.message; }
+    } catch (e) { if (id > accepted) st.err = /^(403|not joined)/.test(e.message) ? 'not in this chase any more: reload the page (F5) to join again' : e.message; }
     finally { st.busy = false; }
   }
   function receive(d,t0,id) {
       if (d.discarded || id <= accepted) return;
-      accepted = id;
+      accepted = id; rosterAt = performance.now();
       if (d.chat && d.chat.length) ingestChat(d.chat);
       const t1 = performance.now();
       const sample = t1 - t0;
@@ -232,6 +237,7 @@ const Net = (() => {
         o.sc = p.s && Number.isFinite(p.s.sc) ? p.s.sc : null;      // their score (null: off, or an older page)
         const dv = p.dv || 0;
         if (dv !== (o.dv || 0)) fetchPeerDecal(o, dv);
+        if (jumped(o.buf[o.buf.length - 1], p)) { o.buf.length = 0; o.cut = (o.cut || 0) + 1; }
         if (!o.buf.length || o.buf[o.buf.length - 1].ts < p.ts) o.buf.push({ ts: p.ts, s: p.s });
         while (o.buf.length > 2 && o.buf[1].ts < p.ts - KEEP) o.buf.shift();
       }
@@ -242,10 +248,20 @@ const Net = (() => {
 
   }
 
+  // farther than any car goes between two states (a teleport, a respawn): not drawn as a flight across the map
+  function jumped(a, b) {
+    if (!a || !a.s || !b.s || b.ts <= a.ts) return false;
+    const v = Math.max(Math.hypot(...a.s.v), Math.hypot(...b.s.v));
+    return Math.hypot(b.s.p[0] - a.s.p[0], b.s.p[1] - a.s.p[1]) > 100 + 3 * v * (b.ts - a.ts);
+  }
   const lerp = (a, b, t) => a + (b - a) * t;
   // every other car now: { id, name, kind, color, p, q, v, steer[2], spin[4], L[4], brake }
   function others() {
     if (st.offset === null) return [];
+    // no answer for as long as the host keeps a silent player (chase.py STALE): nobody is there to watch or ride with
+    // (not while tick has yet to run after a sleep: it sets wokeAt)
+    const now = performance.now();
+    if (st.err && now - tickAt < 3000 && now - Math.max(rosterAt, wokeAt) > 6000) { st.others.clear(); st.spectators = []; }
     const estimate = performance.now() / 1000 + st.offset - (st.delay || DELAY);
     const T = st.displayAt = Math.max(st.displayAt ?? estimate,estimate), out = [];
     for (const o of st.others.values()) {
@@ -271,7 +287,7 @@ const Net = (() => {
                                                      : k === 3 ? A.s.f[3] + Math.atan2(Math.sin(v - A.s.f[3]), Math.cos(v - A.s.f[3])) * t
                                                      : k === 4 && v >= A.s.f[4] ? lerp(A.s.f[4], v, t) : v)) : B.s.f };
       }
-      out.push({ id: o.id, name: o.name, kind: o.kind, color: o.color, decal: o.dv > 0 ? o.id : null, ...s });
+      out.push({ id: o.id, name: o.name, kind: o.kind, color: o.color, decal: o.dv > 0 ? o.id : null, cut: o.cut || 0, ...s, sc: o.sc });
     }
     return out;
   }

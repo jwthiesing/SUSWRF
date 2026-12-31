@@ -21,9 +21,10 @@ const MiniMap = (() => {
                   ow: 'OW', ow01: 'OW 0–1', ow03: 'OW 0–3', ow1km: 'OW 1 km', ow3km: 'OW 3 km', ow5km: 'OW 5 km', owtrack: 'OW swath',
                   SRV: 'SRV', ZDR: 'ZDR', RHO: 'CC', SW: 'SW' };
   const LOOP_WINDOW_S = 1800, LOOP_STEP_MS = 220;
+  const NO_DATA = { key: '', busy: false, kind: null, ppi: null, patches: null, icao: null, at: 0, err: '', t: null };
   const st = {
     bases: {},
-    data: { key: '', busy: false, kind: null, ppi: null, patches: null, icao: null, at: 0, err: '', t: null },
+    data: { ...NO_DATA },
     frames: { n: 0, at: 0, radars: [], list: [], win: [], busy: false, t: null },
     loop: { on: false, pos: -1, lastAdvance: 0 },
     cache: new Map(),
@@ -105,20 +106,31 @@ const MiniMap = (() => {
     st.loop.pos = st.frames.win.length ? st.frames.win.length - 1 : -1;
   }
 
+  // another run: its frames count from 0 again, so nothing kept of the last one's is told apart by number
+  let gen = 0;
+  function reset() {
+    gen++;
+    Object.assign(st.data, NO_DATA); Object.assign(st.frames, { n: 0, at: 0, radars: [], list: [], win: [], busy: false, t: null });
+    Object.assign(st.loop, { on: false, pos: -1 });
+    st.cache.clear(); st.layers = {}; st.bases = {};
+  }
+
   // ---------------------------------------------------------------- the product
   async function refresh(product, site, cx, cy) {
     const d = st.data, f = st.frames;
     if (product === 'none') return;
-    const now = performance.now();
+    const now = performance.now(), run = gen;
     if (now - f.at > 4000 && !f.busy) {
       f.busy = true; f.at = now;
       try {
         const fr = await (await fetch('/api/frames', { headers: hdr() })).json();
+        if (run !== gen) return;
         const wasLive = !st.loop.on && (st.loop.pos < 0 || st.loop.pos >= f.win.length - 1);
         f.n = fr.length; f.list = fr; f.radars = fr.length ? fr[fr.length - 1].radars : []; f.t = fr.length ? fr[fr.length - 1].t : null;
         updateWindow();
         if (wasLive) st.loop.pos = Math.max(0, f.win.length - 1);
       } catch (e) { /* next time */ }
+      if (run !== gen) return;
       f.busy = false;
     }
     if (!f.n) { d.err = 'no radar frames yet'; return; }
@@ -163,11 +175,16 @@ const MiniMap = (() => {
         });
         entry = { kind: 'grid', patches, ppi: null, icao: null, t: af.t };
       }
+      if (run !== gen) return;
       st.cache.set(k, entry);
       if (st.cache.size > 48) st.cache.delete(st.cache.keys().next().value);
       Object.assign(d, entry, { key: k, err: '' });
       for (const L of Object.values(st.layers)) L.key = '';
-    } catch (e) { d.err = e.message; d.key = k; }
+    } catch (e) {
+      if (run !== gen) return;
+      Object.assign(d, NO_DATA, { err: e.message, key: k });     // (nothing to draw: not the last product under this one's name)
+      setTimeout(() => { if (d.key === k && d.err) d.key = ''; }, 5000);                                  // (asked again)
+    }
     d.busy = false;
   }
   function nearestRadar(cx, cy, list) {
@@ -249,6 +266,6 @@ const MiniMap = (() => {
     return `${d.icao && isRadar(product) ? d.icao + ' ' : ''}${SHORT[product] || product}${tTag}${d.err ? ' · ' + d.err : ''}`;
   }
 
-  return { draw, label, toggleLoop, stepFrame, goLive, activeFrame, GRID, RADAR, st, radars: () => st.frames.radars };
+  return { draw, label, reset, toggleLoop, stepFrame, goLive, activeFrame, GRID, RADAR, st, radars: () => st.frames.radars };
 })();
 window.MiniMap = MiniMap;

@@ -170,12 +170,15 @@ const Trop = (() => {
     if (!previewOn()) { preview = null; map.setRaster(null); S.rasterInfo = null; showFrame(); return; }
     await drawPreview();
   }
+  let asked = 0;
   async function drawPreview() {
+    const mine = ++asked;
     const h = read(), m = S.setup.map;
     const key = [h.sst_seed, h.sst_offset, m.lat0, m.lon0].join(',');
     try {
       if (!preview || preview.key !== key) {
         const buf = await fetchSst(m.lat0, m.lon0, 2600, 12);
+        if (mine !== asked || !previewOn() || runActive()) return;      // (moved on, or switched off, meanwhile)
         preview = { key, raster: packedToRaster(buf, Colors.DEFAULT_PALETTES.sst) };
       }
       S.rasterInfo = preview.raster;
@@ -207,19 +210,21 @@ const Trop = (() => {
     } else {
       if (!$('hurOn').checked) $('hurOn').checked = true;
       S.setup.cyclones = (S.setup.cyclones || []).concat([low]);
+      placedAfter = S.run && S.run.run_id;      // the next run's lows are shown from here on, not the ended run's
     }
     render();
     map.redraw();
   }
 
+  let placedAfter = null;
   function cyclones() {
-    return runActive() || (S.run && S.run.cyclones && S.run.cyclones.length && !S.detached) ? (S.run.cyclones || []) : null;
+    return runActive() || (S.run && S.run.cyclones && S.run.cyclones.length && !S.detached && placedAfter !== S.run.run_id) ? (S.run.cyclones || []) : null;
   }
 
   function render() {
     const live = cyclones();
     if (live) {
-      $('lowList').innerHTML = live.map(c => `<div class="item"><b style="color:${CAT_COLORS[c.cat]}">${c.cat}</b>
+      $('lowList').innerHTML = live.map(c => `<div class="item"><b style="border-left:4px solid ${CAT_COLORS[c.cat]};padding-left:6px">${c.cat}</b>
         cyclone ${c.id}: ${Math.round(c.vmax_kt)} kt, ${c.pmin ? c.pmin.toFixed(0) + ' hPa' : '–'}${c.active ? '' : ' (left the domain)'}</div>`).join('');
       return;
     }
@@ -315,8 +320,8 @@ const Trop = (() => {
     fillCard(h);
     const [x, y] = map.toScreen(h.c.x / 1000, h.c.y / 1000);
     el.style.left = Math.min(x + 22, el.parentElement.clientWidth - 300) + 'px';
-    el.style.top = Math.max(y - 30, 60) + 'px';
     el.classList.remove('hidden');
+    el.style.top = Math.max(8, Math.min(Math.max(y - 30, 60), el.parentElement.clientHeight - el.offsetHeight - 8)) + 'px';
   }
   function fillCard(h) {
     const c = h.c, el = $('cycCard');

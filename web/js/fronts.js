@@ -336,7 +336,7 @@ const Fronts = (() => {
     const html = bs.map((b, i) => {
       const key = run ? b.id : i;
       const motion = b.speed ? `${esc(b.speed)} m/s → ${Math.round(b.heading)}°` : 'stationary';
-      return `<div class="item"><div><b style="color:${COLOR[b.kind] || '#ccc'}">${esc(label(b.kind))}${run ? ' #' + b.id : ''}</b>` +
+      return `<div class="item"><div><b style="border-left:4px solid ${COLOR[b.kind] || '#ccc'};padding-left:6px">${esc(label(b.kind))}${run ? ' #' + b.id : ''}</b>` +
         ` <span class="meta">${lengthKm(b.points).toFixed(0)} km · ${motion} · ΔT ${esc(b.dT)} K` +
         `${b.dq ? ' · ' + Math.round(b.dq * 100) + '% drier' : ''} · ${esc(b.init_rate)}/h/100 km${b.mode === 'line' ? ' · squall line' : b.mode === 'cells' ? ' · cells' : ''}</span></div>` +
         `<span class="btns"><button data-bedit="${key}">Edit</button><button data-bflip="${key}">Flip</button>` +
@@ -369,6 +369,7 @@ const Fronts = (() => {
         if (run) await api('/api/run/boundary/remove', { id: b.id });
         else list().splice(key, 1);
         if (editing && editing.key === key) endEdit();
+        else if (editing && !editing.run && editing.key > key) editing.key--;      // the rows below moved up one
       }
     } catch (err) { notify('Boundary: ' + err.message); }
     render(); map.redraw();

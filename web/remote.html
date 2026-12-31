@@ -103,7 +103,7 @@
   const $ = id => document.getElementById(id);
   const esc = v => String(v).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const EF = ['#00b4e6', '#00c800', '#e6d700', '#ff8000', '#ff0000', '#ff00ff'];
-  let token = localStorage.getItem('arhtRemote') || '', role = '', prod = 'BR', view = 'storm', site = '', last = null, imgKey = '';
+  let token = localStorage.getItem('arhtRemote') || '', role = '', prod = 'BR', view = 'storm', site = '', last = null, imgKey = '', imgOf = '';
   const api = async (path, body) => {
     const r = await fetch('/api/r/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Remote-Token': token }, body: JSON.stringify(body) }
       : { headers: { 'X-Remote-Token': token } });
@@ -131,9 +131,11 @@
   $('bPause').onclick = async () => { await api('control', { action: last && last.status === 'paused' ? 'resume' : 'pause' }).catch(e => alert(e.message)); tick(); };
   $('bStop').onclick = async () => { if (confirm('Stop the run? It cannot be resumed.')) { await api('control', { action: 'stop' }).catch(e => alert(e.message)); tick(); } };
 
+  let asked = 0, answered = 0;                  // (a slow answer that comes after a newer one is dropped)
   async function tick() {
+    const n = ++asked;
     let d;
-    try { d = await api('state'); } catch (e) { $('status').textContent = 'offline'; return; }
+    try { d = await api('state'); if (n < answered) return; answered = n; } catch (e) { if (n < answered) return; answered = n; $('status').textContent = 'offline'; $('status').className = 'chip error'; return; }
     last = d; role = d.role;
     $('role').textContent = role === 'control' ? 'control' : 'watch';
     $('controls').classList.toggle('hidden', role !== 'control' || !['running', 'paused', 'waiting'].includes(d.status));
@@ -158,16 +160,20 @@
     refreshImage();
   }
   function refreshImage() {
-    if (!site) return;
-    const key = [site, prod, view, last && last.radars ? (last.radars.find(r => r.icao === site) || {}).volumes : 0].join('|');
+    const radar = last && (last.radars || []).find(r => r.icao === site);
+    if (!radar) { imgKey = imgOf = ''; $('img').classList.add('hidden'); $('stamp').textContent = 'No radar in this run'; return; }
+    const of = [last.run_id, site, prod, view].join('|'), key = of + '|' + radar.volumes;
     if (key === imgKey) return;
+    if (of !== imgOf) $('img').classList.add('hidden');      // (another run, radar or product: not the last picture meanwhile)
+    imgOf = of;
     imgKey = key;
     const px = Math.min(1400, Math.round(Math.min(window.innerWidth, 760) * (window.devicePixelRatio || 1)));
     fetch(`/api/r/image?site=${site}&product=${prod}&view=${view}&px=${px}`, { headers: { 'X-Remote-Token': token } })
       .then(r => r.ok ? r.blob() : Promise.reject(r.status)).then(b => {
+        if (key !== imgKey) return;             // another picture was asked for since
         const u = URL.createObjectURL(b); const old = $('img').src; $('img').src = u; $('img').classList.remove('hidden'); if (old.startsWith('blob:')) URL.revokeObjectURL(old);
         $('stamp').textContent = `${site} · ${prod} · updated ${new Date().toLocaleTimeString()}`;
-      }).catch(() => { $('stamp').textContent = `${site}: no volume yet`; });
+      }).catch(() => { if (key !== imgKey) return; $('img').classList.add('hidden'); $('stamp').textContent = `${site}: no volume yet`; });
   }
   function start() { $('login').classList.add('hidden'); $('app').classList.remove('hidden'); tick(); }
   setInterval(() => { if (token) tick(); }, 10000);

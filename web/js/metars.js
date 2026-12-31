@@ -173,9 +173,10 @@ const Metar = (() => {
     const s = data && data.stations.find(q => q.icao === icao);
     if (s && s._sx !== undefined && !quiet) {
       el.style.left = Math.max(8, Math.min(s._sx + 22, el.parentElement.clientWidth - 400)) + 'px';
-      el.style.top = Math.max(s._sy - 40, 60) + 'px';
     }
     el.classList.remove('hidden');
+    if (s && s._sy !== undefined && !quiet)      // (its height is known once shown)
+      el.style.top = Math.max(8, Math.min(Math.max(s._sy - 40, 60), el.parentElement.clientHeight - el.offsetHeight - 8)) + 'px';
   }
 
   function onPoll() { if (on()) load(); }

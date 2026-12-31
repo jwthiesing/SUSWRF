@@ -214,6 +214,7 @@ const TestDrive = (() => {
       case '/api/c/env': q.set('testdrive', '1'); return realFetch('/api/c/env?' + q);
       case '/api/c/lightning': return lightning();
       case '/api/c/damage': return nope();
+      case '/api/c/wild': return wild ? realFetch(input, init) : nope();          // (no snow or fire without its scene)
       case '/api/frames': return frames();
       case '/api/frame': return frame(q);
       case '/api/ppi': return ppi(q);

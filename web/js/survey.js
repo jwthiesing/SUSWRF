@@ -6,6 +6,7 @@ const Survey = (() => {
   const $ = id => document.getElementById(id);
   const EF_RGB = ['#7fdcff', '#3ccf7a', '#f5d33a', '#f2913a', '#e8413c', '#c13ae8'];     // the map's (app.js EF_COLORS)
   let lastStatus = null, lastRun = null, shownFor = null, current = null;
+  let waiting = null;                           // the run whose list is still to open by itself
 
   function build() {
     if ($('svOverlay')) return;
@@ -43,7 +44,7 @@ const Survey = (() => {
 
   async function open(runId) {
     build();
-    current = runId || null;
+    current = runId || null; waiting = null;
     openModal($('svOverlay'));
     $('svSummary').textContent = 'Reading the run…';
     const body = $('svTable').querySelector('tbody');
@@ -80,7 +81,11 @@ const Survey = (() => {
     if (st && st.run_id === lastRun && ended && lastStatus && !['stopped', 'error'].includes(lastStatus)
         && (st.tornado_tracks || []).length && shownFor !== st.run_id) {
       shownFor = st.run_id;
-      setTimeout(() => open(st.run_id), 1500);      // the run's state.json is written as it ends
+      const id = waiting = st.run_id, show = () => {          // (after a window that is open now is closed)
+        if (lastRun !== id || waiting !== id) return;
+        if (document.querySelector('.modal:not(.hidden)')) setTimeout(show, 1500); else open(id);
+      };
+      setTimeout(show, 1500);                       // the run's state.json is written as it ends
     }
     lastStatus = st ? st.status : null; lastRun = st ? st.run_id : null;
   }

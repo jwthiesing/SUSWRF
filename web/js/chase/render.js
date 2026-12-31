@@ -1226,6 +1226,8 @@ const Render = (() => {
   const vec3 CITY = vec3(1.0, 0.74, 0.48);
   // the light pollution's brightening (x the natural night sky) toward rd: overhead glowZ (a little more low down,
   // through more of the lit air), and the domes toward the towns low on the horizon (glowA, by azimuth)
+  // (the eye's adaptation, expo, is a dark country sky's: under a city's it adapts less, so its sky is a dim orange)
+  float eyeGlow(float g) { return g / (1.0 + g / 12.0); }
   float glowAt(vec3 rd) {
     float h = max(rd.z, 0.0), a = atan(rd.x, rd.y) / 6.2831853 * 16.0;
     a = a < 0.0 ? a + 16.0 : a;
@@ -1240,7 +1242,7 @@ const Render = (() => {
     float h = max(rd.z, 0.0);
     vec3 c = mix(vec3(0.0055, 0.0062, 0.0095), vec3(0.0009, 0.0013, 0.0032), pow(h, 0.35));
     c += vec3(0.0035, 0.0055, 0.011) * moonK * (0.45 + 0.55 * (1.0 - h) + 0.8 * pow(max(dot(rd, moonDir), 0.0), 4.0));
-    return c + CITY * 0.0018 * glowAt(rd);
+    return c + CITY * 0.0018 * eyeGlow(glowAt(rd));
   }
 `;
   // The air's light, as physSky has it, for what the sun and the sky light: the sun's light at a height (reddened and dimmed
@@ -1355,7 +1357,7 @@ const Render = (() => {
   const NIGHT_GLSL = SKYGLOW_GLSL + `
   vec3 nightAmb() {
     // (the towns' light lights the cloud from below: an overcast over a town glows orange)
-    return vec3(0.006, 0.008, 0.016) + vec3(0.010, 0.011, 0.013) * moonK + CITY * 0.0022 * min(glowZ, 40.0);
+    return vec3(0.006, 0.008, 0.016) + vec3(0.010, 0.011, 0.013) * moonK + CITY * 0.0022 * eyeGlow(glowZ);
   }
   // the night sky: its own light, the moon's, the towns' (the stars and the Milky Way: the star pass, STAR_FS, over
   // what of the sky the cloud leaves showing -- the cloud shader has no texture unit left for them)

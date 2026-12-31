@@ -355,7 +355,7 @@ class MapView {
         this.redraw();
       } else if (!d.moved && this.tool === 'ruler') {      // the ruler takes the clicks (no other tool's)
         if (e.button === 0) this._rulerAdd(...this.toWorld(px, py));
-      } else if (!d.moved && this.onClick) {
+      } else if (e.button === 0 && !d.moved && this.onClick) {
         this.onClick(...this.toWorld(px, py), e);
       }
     });

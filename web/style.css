@@ -225,6 +225,9 @@ button.icon { width: var(--ctl-h); padding: 0; font-size: 14px; }
 .plots canvas { background: var(--plot); border: 1px solid var(--line); border-radius: var(--r); }
 #skewt { width: 184px; height: 184px; cursor: pointer; }
 #hodo { width: 132px; height: 132px; }
+#synSkewt { width: 184px; height: 184px; }
+#synHodo { width: 132px; height: 132px; }
+#pkList { width: 100%; }
 .diag { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 500; }
 .diag div { background: var(--panel2); border: 1px solid var(--line); border-radius: var(--r); padding: 4px var(--s2); }
 .diag b { display: block; font-size: 12px; color: var(--muted); font-weight: 400; }
@@ -723,6 +726,8 @@ aside#panel { width: 440px; min-width: 440px; flex-direction: row; }
 #btnStop:not(:disabled) { color:var(--bad); border-color:color-mix(in srgb,var(--bad) 45%,var(--panel)); background:color-mix(in srgb,var(--bad) 4%,var(--panel)); }
 #btnStop:not(:disabled):hover { border-color:var(--bad); background:color-mix(in srgb,var(--bad) 14%,var(--panel)); }
 #top .status { flex:none; max-width:26vw; overflow:hidden; }
+#top .status.error { display:block; line-height:24px; text-overflow:ellipsis; }
+#top .status.error::before { display:inline-block; margin-right:6px; }
 #top .status.stopping { color:var(--warn); border-color:var(--warn); }
 #top .status.stopping::before, #top .status.building::before { background:none; border:2px solid currentColor; border-top-color:transparent; animation:runSpin .85s linear infinite; }
 @keyframes runSpin { to { transform:rotate(360deg) } }
@@ -732,7 +737,10 @@ aside#panel { width: 440px; min-width: 440px; flex-direction: row; }
 /* a narrow window: the header's left part gives way first, then the heights scroll sideways */
 @media (max-width:1400px) { .hd-left { flex-basis:auto } #top .brand .sub, #top .clock { display:none } header#top { gap:8px; padding:0 10px } #runControls button { min-width:0; padding:0 8px } }
 @media (max-width:900px) { #top .brand .name { display:none } #mapbar #basemap { width:96px } }
-@media (max-width:490px) { #top .brand, #top .theme-toggle { display:none } #top .status { max-width:40vw } }
+@media (max-width:490px) { #top .brand, #top .theme-toggle { display:none } #top .status { max-width:40vw }
+  header#top { flex-wrap:wrap; height:88px; }
+  main { height:calc(100% - 88px); }
+  #mapbar { order:9; flex:1 1 100%; height:36px; padding-left:0; border-left:0; } }
 
 /* The active zoom list grows independently of the main map controls. */
 #tornadoList { display:flex; gap:4px; min-width:0; max-width:100%; flex-wrap:wrap; max-height:clamp(78px,20vh,172px); overflow:auto; }
@@ -768,6 +776,10 @@ aside#panel { width: 440px; min-width: 440px; flex-direction: row; }
 }
 @media(max-height:900px) {
   .tabs.rail { gap:0; }
+}
+@media(max-height:767px) {
+  .tabs.rail button { padding:0; gap:0; min-height:36px; }
+  .tabs.rail button span { flex-shrink:0; line-height:16px; }
 }
 @media(max-height:680px) {
   .panel-main .dock { padding:6px 10px; gap:4px; }

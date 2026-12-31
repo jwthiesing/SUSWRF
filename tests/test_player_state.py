@@ -62,6 +62,24 @@ class PlayerState(unittest.TestCase):
         self.seen({**GOOD, "wx": ["x", "y", "z"]})
         self.assertEqual(sorted(p["name"] for p in chase.positions()), ["sender", "watcher"])
 
+    def test_the_host_map_heading_is_from_north_on_foot_too(self):
+        for yaw, heading in ((0.0, 90.0), (1.5707963, 0.0), (3.1415927, 270.0)):       # east, north, west
+            self.seen({**GOOD, "f": [1.0, 2.0, 0.0, yaw, *FOOT[4:]]})
+            got = next(p for p in chase.positions() if p["name"] == "sender")
+            self.assertAlmostEqual((got["heading"] - heading + 180) % 360 - 180, 0, delta=0.1)
+
+    def test_a_passenger_is_on_the_host_map_where_the_driver_is(self):
+        driver = chase.sync(self.a, {"s": GOOD})["me"]
+        chase.sync(self.b, {"s": {**GOOD, "p": [80000.0, 0.0, 0.0], "pas": driver}})
+        at = {p["name"]: p for p in chase.positions()}
+        self.assertEqual((at["watcher"]["x"], at["watcher"]["y"]), (at["sender"]["x"], at["sender"]["y"]))
+        self.assertEqual(at["watcher"]["riding"], driver)
+        chase.sync(self.a, {"s": {**GOOD, "f": [900.0, 2.0, *FOOT[2:]]}})                 # the driver walks off
+        at = {p["name"]: p for p in chase.positions()}
+        self.assertEqual((at["sender"]["x"], at["watcher"]["x"], at["watcher"]["foot"]), (900.0, 10.0, False))
+        chase._PLAYERS.pop(self.a)
+        self.assertEqual(chase.positions()[0]["x"], 80000.0, "the driver left: their own car again")
+
 
 if __name__ == "__main__":
     unittest.main()

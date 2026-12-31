@@ -122,7 +122,9 @@ const Syn = (() => {
   }
   const runSyn = () => runActive() && S.run && S.run.synoptic;
   const showingRun = () => st.show === 'run' && runSyn();
-  const current = () => (showingRun() ? st.runData : st.preview);
+  // (a preview belongs to the place it was made for: its km are from that map centre)
+  const current = () => (showingRun() ? st.runData : st.preview && st.preview.place === placeKey() ? st.preview : null);
+  const placeKey = () => JSON.stringify(S.setup.map);
 
   // ------------------------------------------------------------ settings
   function read() {
@@ -302,6 +304,7 @@ const Syn = (() => {
   }
 
   function setPreview(d) {
+    d.place = placeKey();
     st.preview = d;
     st.canvasKey = '';
     $('synHour').value = d.hour; $('synHourVal').textContent = `+${d.hour} h`;

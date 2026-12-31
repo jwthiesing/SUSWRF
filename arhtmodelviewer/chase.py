@@ -698,14 +698,17 @@ def positions(sim=None) -> list:
     out = []
     with _LOCK:
         items = [(p, p.get("s")) for p in _PLAYERS.values() if now - p["ts"] < STALE and not p.get("spec")]   # spectators: no car
+    cars = {p["id"]: s for p, s in items if isinstance(s, dict)}
     for p, s in items:
         if not isinstance(s, dict):
             continue
+        pas = s.get("pas")
+        s = cars.get(pas, s)                         # riding along: where the driver is, not the car they left
         try:
-            f = s.get("f")
+            f = None if pas in cars else s.get("f")   # (the driver out on foot: the passenger is still in the car)
             v = [float(c) for c in (s.get("v") or [0.0, 0.0, 0.0])[:2]]
             if f and len(f) >= 4:                    # on foot: the walker (its own heading), not the parked car
-                x, y, hd, sp, foot = float(f[0]), float(f[1]), math.degrees(float(f[3])), float(f[10]) if len(f) > 10 else 0.0, True
+                x, y, hd, sp, foot = float(f[0]), float(f[1]), 90.0 - math.degrees(float(f[3])), float(f[10]) if len(f) > 10 else 0.0, True
                 v = [0.0, 0.0]
             else:
                 x, y = float(s["p"][0]), float(s["p"][1])
@@ -719,7 +722,7 @@ def positions(sim=None) -> list:
             continue
         entry = {"id": p["id"], "name": p["name"], "kind": p.get("kind", ""), "color": p.get("color"),
                  "x": round(x, 1), "y": round(y, 1), "heading": round(hd % 360.0, 1) % 360.0, "speed": round(sp, 1),
-                 "foot": foot, "riding": s.get("pas"), "v": [round(v[0], 2), round(v[1], 2)],
+                 "foot": foot, "riding": pas, "v": [round(v[0], 2), round(v[1], 2)],
                  "local": bool(p.get("local")), "age": round(now - p["ts"], 2)}
         wx_client = s.get("wx")
         if isinstance(wx_client, list) and len(wx_client) >= 3:
