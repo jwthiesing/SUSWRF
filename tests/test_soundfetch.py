@@ -144,6 +144,15 @@ class Forecasts(unittest.TestCase):
         F._files.clear()
         self.assertEqual(self.get({"OUN": bufkit(self.start, sid="OUN")}, station="OUN")["station"], "OUN")
 
+    def test_a_site_id_that_is_not_the_airport(self):
+        """Penn State's SPA is in New Jersey, KSPA in South Carolina."""
+        have = {i: bufkit(self.start, sid=i) for i in [x["id"] for x in F.stations("hrrr", 34.9, -82.0, 8)] + ["SPA"]}
+        r = self.get(have, station="KSPA")
+        self.assertNotEqual(r["station"], "SPA"); self.assertIn("has none at KSPA", r["notes"][0])
+        F._files.clear()
+        r = self.get(have, station="SPA")
+        self.assertEqual(r["station"], "SPA"); self.assertIn("km from the airport KSPA", r["notes"][0])
+
     def test_a_past_run(self):
         run = dt.datetime(2026, 10, 15, 6, tzinfo=UTC)
         r = self.get({"KOKC": bufkit(run)}, hour=1, run="2026-10-15T06:00:00Z", source="gfs")

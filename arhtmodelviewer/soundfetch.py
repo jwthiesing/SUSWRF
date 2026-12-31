@@ -40,6 +40,7 @@ TIMEOUT = 25
 KEEP = 600.0                   # s: a forecast file is asked for again after this
 MAX_AGE = 48.0                 # h: an older "newest run" is a feed that has stopped
 NEAR_KM, NEAR_N = 150.0, 6     # a forecast's stand-ins for an airport that has none
+SAME_KM = 15.0                 # OUN and KOUN are one place if they are this near
 BALLOON_HOURS = (0, -1, 1, -2, 2, -3, 3)      # where to look around the hour asked for
 MAX_LEVELS = 400               # (the newest balloons report every second)
 _ID = re.compile(r"[A-Z0-9]{3,5}")
@@ -327,11 +328,19 @@ def forecast(model: str, station: str, hour: int = 0, run_at=None) -> dict:
             raise ValueError(f"the {name} ended: its last run is from {ENDED[model]:%Y-%m-%d %H} UTC")
         if not run_at:
             notes.append(f"the {name} ended, so this is its last run, from {began:%Y-%m-%d %H} UTC")
+    # Penn State's three-letter ids are its own: OUN is KOUN, but SPA is in New Jersey and KSPA in South Carolina
+    typed, listed = str(station or "").strip().upper(), {s["id"]: s for s in forecast_sites() if model in s["models"]}
     here = next((s for s in forecast_sites() + airports() + balloon_sites() if s["id"] == asked), None)
+    if typed != asked and typed in listed:                     # its own id, typed or picked from the list
+        km = _km(here["lat"], here["lon"], listed[typed]["lat"], listed[typed]["lon"])
+        if km > SAME_KM:
+            notes.append(f"{typed} is a forecast site {listed[typed]['name']}, {km:.0f} km from the airport {asked}")
+        asked, here = typed, listed[typed]
+    elif asked not in listed and asked[0] == "K" and asked[1:] in listed:
+        twin = listed[asked[1:]]
+        if here is None or _km(here["lat"], here["lon"], twin["lat"], twin["lon"]) <= SAME_KM:
+            asked = asked[1:]
     near = [s["id"] for s in stations(model, here["lat"], here["lon"], NEAR_N + 1) if s["id"] != asked and s["km"] <= NEAR_KM] if here else []
-    listed = {s["id"] for s in forecast_sites() if model in s["models"]}
-    if asked not in listed and asked[0] == "K" and asked[1:] in listed:         # Penn State's OUN is KOUN
-        asked = asked[1:]
     for sid in [asked] + near[:NEAR_N]:
         try:
             run = _forecast_file(model, sid, began)
