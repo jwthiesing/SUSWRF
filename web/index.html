@@ -389,6 +389,7 @@
       <div class="row grid2">
         <label title="The box a click with the Tornado zoom tool puts on a storm, km a side. Each detail keeps its own size. The auto zoom uses the usual box for its detail">Click box (km) <input data-mirror="tornadoBoxKm" type="number" min="0.05" max="60" step="0.5"></label>
         <label title="A finer grid inside the zoom's finest one that goes onto the vortex itself once it is EF0 or stronger. Needs Ultra or Extreme">Vortex core <select data-mirror="tornadoCore"></select></label>
+        <label title="The vortex core's box, km a side: bigger than the tornado, with some room round it. At most half the zoom's box. Twice the size costs about four times as much. Changed during a run, the core is built again at the new size">Core box (km) <input data-mirror="tornadoCoreKm" type="number" min="0.2" max="3" step="0.1"></label>
       </div>
       <div class="row"><label class="chk" title="A tornado zoom goes on by itself, onto a storm whose low-level rotation is about to reach tornado strength. Set before a run, the run starts with it; changed during a run, it applies at once"><input data-mirror="tornadoAuto" type="checkbox"> Auto zoom (zooms place themselves)</label></div>
       <div id="autoZoomRow" class="row grid2 hidden">

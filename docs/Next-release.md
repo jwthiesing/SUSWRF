@@ -77,6 +77,7 @@
 - A nest can be added by hand in a run started without nests, and while a tornado zoom is running. If one can't be added or moved, the map says why.
 - **Nests at once** now starts at 1. It was 2. Saved setups keep their own number.
 - The tornado zoom's and auto zoom's settings are in the Domain panel too, not only beside the map's zoom tool.
+- The Domain panel also sets the size of the vortex core, the finest grid that goes onto the tornado itself. A change during a run now also applies to the zooms the auto zoom puts on later.
 
 ### Moving domains
 

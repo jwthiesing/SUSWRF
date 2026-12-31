@@ -102,6 +102,19 @@ test("a past frame's patches and nests are drawn where they were", () => {
   assert.deepEqual(boxes({ live: false, frames: [], frameIdx: 0 }, null), { patches: [], nests: [], past: false });
 });
 
+test("a new vortex core size reaches the running zoom and the auto zoom's next ones, within its limits", () => {
+  const $ = form(), sent = [], S = { run: { tornado: {} } };
+  const i = app.indexOf("  $('tornadoCore').onchange = "), j = app.indexOf('\n  };', i) + 5;
+  new Function('$', 'S', 'runActive', 'api', 'sendAutoZoom', 'syncZoomMirror', 'notify', part('function coreAsk') + app.slice(i, j))(
+    $, S, () => true, async (u, b) => { sent.push([u, b]); }, () => sent.push('auto'), () => {}, m => { throw Error(m); });
+  Object.assign($('tornadoCore'), { value: '20' }); Object.assign($('tornadoCoreKm'), { value: '9' }); $('tornadoAuto').checked = true;
+  $('tornadoCoreKm').onchange();
+  assert.deepEqual(sent, ['auto', ['/api/run/tornado/core', { on: true, dx: 20, km: 3 }]]);
+  assert.equal($('tornadoCoreKm').value, 3);
+  S.run = null; sent.length = 0; $('tornadoCoreKm').onchange();        // (no zoom on now: still the next ones')
+  assert.deepEqual(sent, ['auto']);
+});
+
 test("a past frame's tornado zooms are drawn where they were, with their tracks so far", () => {
   const zooms = (S, run) => new Function('S', 'run', part('function shownZooms') + ';return shownZooms(run);')(S, run);
   const z = (id, x) => ({ id, x, y: 0, box: [x - 1, -1, x + 1, 1], found: null });

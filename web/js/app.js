@@ -1695,6 +1695,7 @@ function syncZoomMirror() {
     const o = $(m.dataset.mirror);
     if (m === document.activeElement && m.type === 'number') continue;       // (being typed in)
     if (m.type === 'checkbox') m.checked = o.checked; else m.value = o.value;
+    if (o.id === 'tornadoCoreKm') m.disabled = $('tornadoCore').value === 'off';
   }
   $('autoZoomRow').classList.toggle('hidden', !$('tornadoAuto').checked);
 }
@@ -3434,9 +3435,11 @@ function bindUI() {
     if (runActive()) { try { await api('/api/run/overlap', { on: $('overlapNests').checked }); } catch (e) { notify('Overlap nests: ' + e.message); } }
   };
   $('tornadoCore').onchange = $('tornadoCoreKm').onchange = async () => {   // the running zoom's vortex core
-    const tz = S.run && S.run.tornado;
+    const tz = S.run && S.run.tornado, a = coreAsk();
+    $('tornadoCoreKm').value = a.core_km;                 // (as it is used: within its limits)
+    syncZoomMirror();
+    if ($('tornadoAuto').checked) sendAutoZoom();         // (and that of the zooms it puts on from now on)
     if (!runActive() || !tz) return;
-    const a = coreAsk();
     try { await api('/api/run/tornado/core', { on: a.core, dx: a.core_dx, km: a.core_km }); }
     catch (e) { notify('Vortex core: ' + e.message); }
   };
