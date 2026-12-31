@@ -758,7 +758,7 @@ class Handler(BaseHTTPRequestHandler):
                 if sim is None:
                     return self._json([])
                 fr = _shown_frames(sim)
-                return self._json([{"i": i, "t": f.t, "ms": f.epoch_ms, "patches": f.patches, "nests": f.nests,
+                return self._json([{"i": i, "t": f.t, "ms": f.epoch_ms, "patches": f.patches, "nests": f.nests, "zooms": f.zooms,
                                     "radars": list(f.radars)} for i, f in enumerate(fr)])
             if path == "/api/frame":
                 return self._frame(q)

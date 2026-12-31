@@ -1773,6 +1773,26 @@ function shownBoxes(run) {
   return { patches: ((fr || run || {}).patches) || [], nests: ((fr || run || {}).nests) || [], past: !!fr };
 }
 
+// the tornado zooms the same way, each with its track up to that frame: the running zoom's own, else (it is gone, or its
+// track no longer goes that far back) where the frames had it
+function shownZooms(run) {
+  const now = run && !S.detached ? (run.tornadoes || (run.tornado ? [run.tornado] : [])) : [];
+  if (S.live || !S.frames.length) return now;
+  const k = S.frameIdx < 0 ? S.frames.length - 1 : Math.min(S.frameIdx, S.frames.length - 1), fr = S.frames[k];
+  return (fr.zooms || []).map(z => {
+    const own = now.find(q => q.id === z.id);
+    let track = ((own && own.track) || []).filter(p => p[0] <= fr.t + 1);
+    if (track.length < 2) {
+      track = [];
+      for (const f of S.frames.slice(0, k + 1)) {
+        const q = (f.zooms || []).find(o => o.id === z.id);
+        if (q) track.push([f.t, q.found ? q.found.x : q.x, q.found ? q.found.y : q.y]);
+      }
+    }
+    return { ...z, track, past: true };
+  });
+}
+
 function drawOverlay(g, m) {
   const run = S.run;
   if (!S.setup) return;
@@ -2126,12 +2146,11 @@ function drawTornadoZoom(g, m, run) {
   ol.title = (nm && Object.keys(nm).length ? 'Now: ' + Object.entries(nm).sort().map(([k, v]) =>
     `${k} (${fmtM(v.dx)} m) ${v.nests} nest${v.nests === 1 ? '' : 's'} ${Math.round(v.ms)} ms/step`).join(', ') + '\n\n' : '') + ol.dataset.tip;
   setHTML('tornadoRemove', ico('x') + (list.length > 1 ? ' zooms' : ' zoom'));
-  if (list.length > 1) {                       // the others first, the first (the 3-D view's) on top
-    for (const z of list.slice(1)) drawOneZoom(g, m, run, z, list.length);
-  }
-  drawOneZoom(g, m, run, list[0] || null, list.length);
+  showZoomState(run, list[0] || null);
+  const shown = shownZooms(run);
+  for (const z of [...shown].reverse()) drawOneZoom(g, m, z, shown.length);      // (the first, the 3-D view's, on top)
   // a zoom just put on or moved: its box drawn where it is going until the run shows it there (or 30 s)
-  const pd = S.zoomPending;
+  const pd = shownBoxes(run).past ? null : S.zoomPending;
   if (pd) {
     const there = list.some(z => z.box && (pd.id == null || z.id === pd.id) &&
       Math.hypot((z.box[0] + z.box[2]) / 2000 - pd.x, (z.box[1] + z.box[3]) / 2000 - pd.y) < Math.max(0.35 * pd.size, 0.3));
@@ -2146,7 +2165,8 @@ function drawTornadoZoom(g, m, run) {
     }
   }
 }
-function drawOneZoom(g, m, run, tz, count) {
+// the zoom tools' own state: of the run as it is now, whatever frame is shown
+function showZoomState(run, tz) {
   // the auto zoom's state on its toggle: what it is doing (sim._auto_zoom_step)
   const az = run && run.auto_zoom;
   $('tornadoAutoLabel').classList.toggle('active', !!(az && az.on && az.mine));
@@ -2164,7 +2184,8 @@ function drawOneZoom(g, m, run, tz, count) {
   $('tornadoView').classList.toggle('hidden', !tz);
   $('tornadoRemove').classList.toggle('hidden', !tz);
   $('zoomRun').classList.toggle('hidden', !tz);       // (the running zooms' group: only while there are some)
-  if (!tz) return;
+}
+function drawOneZoom(g, m, tz, count) {
   g.save();
   const tr = tz.track || [];
   if (tr.length > 1) {
@@ -2188,7 +2209,7 @@ function drawOneZoom(g, m, run, tz, count) {
   const [x, y] = m.toScreen(tz.x / 1000, tz.y / 1000);
   g.strokeStyle = '#ffb02e'; g.lineWidth = 1.5;
   g.beginPath(); g.moveTo(x - 6, y); g.lineTo(x + 6, y); g.moveTo(x, y - 6); g.lineTo(x, y + 6); g.stroke();
-  if (tz.box) {                                  // its handle: drag it to move the zoom (zoomGrab)
+  if (tz.box && !tz.past) {                      // its handle: drag it to move the zoom (zoomGrab)
     g.fillStyle = 'rgba(255,176,46,.18)'; g.beginPath(); g.arc(x, y, 9, 0, 2 * Math.PI); g.fill(); g.stroke();
   }
   g.restore();
@@ -2645,7 +2666,7 @@ function zoomSoon() { poll(); setTimeout(poll, 350); setTimeout(poll, 900); }
 // a running zoom under (x, y) km: anywhere in its box with the Tornado zoom or Move tool, on its handle (the circle at
 // its centre) when panning, so a drag across the map still pans
 function zoomHit(x, y) {
-  if (!runActive() || S.detached || !['pan', 'tornado', 'move'].includes(S.tool)) return null;
+  if (!runActive() || S.detached || shownBoxes(S.run).past || !['pan', 'tornado', 'move'].includes(S.tool)) return null;
   const list = S.run.tornadoes || (S.run.tornado ? [S.run.tornado] : []);
   for (const z of list) {
     if (!z.box) continue;

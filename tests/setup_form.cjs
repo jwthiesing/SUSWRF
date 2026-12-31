@@ -102,4 +102,18 @@ test("a past frame's patches and nests are drawn where they were", () => {
   assert.deepEqual(boxes({ live: false, frames: [], frameIdx: 0 }, null), { patches: [], nests: [], past: false });
 });
 
+test("a past frame's tornado zooms are drawn where they were, with their tracks so far", () => {
+  const zooms = (S, run) => new Function('S', 'run', part('function shownZooms') + ';return shownZooms(run);')(S, run);
+  const z = (id, x) => ({ id, x, y: 0, box: [x - 1, -1, x + 1, 1], found: null });
+  const run = { tornadoes: [{ ...z(2, 40), track: [[10, 10, 0], [20, 20, 0], [30, 30, 0], [40, 40, 0]] }] };
+  const frames = [{ t: 0 }, { t: 10, zooms: [z(1, 5)] }, { t: 20, zooms: [z(1, 6), z(2, 20)] }, { t: 30, zooms: [z(2, 30)] }];
+  assert.equal(zooms({ live: true, frames, frameIdx: 1 }, run), run.tornadoes);
+  assert.deepEqual(zooms({ live: false, frames, frameIdx: 0 }, run), []);
+  const at = zooms({ live: false, frames, frameIdx: 2 }, run);
+  assert.deepEqual(at.map(q => [q.id, q.x, q.past]), [[1, 6, true], [2, 20, true]]);
+  assert.deepEqual(at[0].track, [[10, 5, 0], [20, 6, 0]]);                       // (gone from the run: from the frames)
+  assert.deepEqual(at[1].track, [[10, 10, 0], [20, 20, 0]]);
+  assert.deepEqual(zooms({ live: false, detached: true, frames, frameIdx: 3 }, run)[0].box, [29, -1, 31, 1]);
+});
+
 process.exitCode = fail ? 1 : 0;

@@ -618,6 +618,7 @@ class Frame:
     radars: dict = field(default_factory=dict)   # icao -> {moment: compressed payload}
     size: int = 0
     nests: list = field(default_factory=list)    # where they were (Nests.to_json), for the page's outlines
+    zooms: list = field(default_factory=list)    # and the tornado zooms (_frame_zooms)
 
 
 class _RunStopped(Exception):
@@ -4670,7 +4671,8 @@ class Simulation:
                 per.setdefault(name, []).append((meta, arr))
         self._frame_nests(fields_cache, made, per)
         epoch = self.start_ms + int(round(eng.t * 1000))
-        fr = Frame(t=eng.t, epoch_ms=epoch, patches=metas, products={}, nests=eng.nests.to_json() if eng.nests else [])
+        fr = Frame(t=eng.t, epoch_ms=epoch, patches=metas, products={}, nests=eng.nests.to_json() if eng.nests else [],
+                   zooms=self._frame_zooms())
         # storm-track swaths live on world tiles, so they stay after a patch moves on (_update_swaths)
         blobs = {}
         try:
@@ -4692,6 +4694,16 @@ class Simulation:
         while self._frame_jobs and (self._frame_jobs[0].done() or len(self._frame_jobs) >= 4):
             self._frame_jobs.popleft().result()       # (never more than a few behind)
         self._frame_jobs.append(self._frame_pool.submit(self._pack_frame, fr, per, blobs, ef, radars))
+
+    def _frame_zooms(self) -> list:
+        """The tornado zooms now, as a map frame keeps them: the box, the vortex and the grid, without the track (the page
+        makes it from the running zoom's, or from the frames')."""
+        keys = ("x", "y", "size_km", "dx", "dz0", "box", "found", "waiting")
+        out = []
+        for z in self.engine.zooms:
+            d = z.to_json()
+            out.append({"id": z.id, **{k: d[k] for k in keys}})
+        return out
 
     def _pack_frame(self, fr, per, blobs, ef, radars) -> None:
         """_make_frame's frame packed, compressed and added to the run's (its own thread, one frame at a time).
