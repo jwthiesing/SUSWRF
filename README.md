@@ -58,7 +58,9 @@ If the GPU doesn't pass the check, or stops during a run, the model moves to the
 What works: the viewer, storms from soundings (with fronts, terrain, fire and hurricanes), ERA5 files and HRRR weather, and chase mode, with its internet link for friends. What doesn't yet:
 
 - TEMPO microphysics and its physics suite can't start on a Mac. The menus leave them out, and a setup from another computer that uses it runs Milbrandt-Yau instead.
-- WSM7 (only in old saved setups) can't run on a Mac's GPU. The processor runs its main part. It also runs parts of some physics suites, such as the Noah soil.
+- WSM7 (only in old saved setups) can't run on a Mac's GPU. The processor runs its main part.
+- The processor also runs one part of some physics suites, which makes them slower: the Noah soil, CAM3 radiation, the TKE-EDMF turbulence, one cloud step of the older RRTMG radiation, and Kain-Fritsch, Grell-Freitas and Grell-Devenyi cumulus on grids of 3 km and coarser.
+- An HRRR run on the default grid can grow very large and slow. A fixed grid of about 200 km is a good start.
 
 Setup puts everything in the folder's `runtime`, so a new copy in another folder downloads it again.
 
