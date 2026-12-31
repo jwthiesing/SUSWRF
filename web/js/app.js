@@ -232,6 +232,7 @@ function applySetupToForm() {
   $('physMp').value = mpWant;
   $('soilMoist').value = s.physics.soil_moisture ?? 0.25;
   $('vegFrac').value = s.physics.vegetation ?? 50;
+  $('rainEvap').value = Math.round(100 * (s.physics.rain_evap ?? 0.6)); showRainEvap();
   showSuite();
   const gm = s.grid_motion || 'rm';
   $('gridMotion').value = Array.isArray(gm) ? 'custom' : gm;
@@ -338,7 +339,8 @@ function readSetupFromForm() {
   s.physics = { coriolis: $('optCor').checked, surface_drag: $('optDrag').checked, z0: 0.1,
     mp_physics: +$('physMp').value, suite: $('physSuite').value || null, les: $('optLes').checked,
     weno_scalars: $('optWeno').checked,
-    soil_moisture: Math.min(0.45, Math.max(0.02, +($('soilMoist').value || 0.25))), vegetation: +$('vegFrac').value };
+    soil_moisture: Math.min(0.45, Math.max(0.02, +($('soilMoist').value || 0.25))), vegetation: +$('vegFrac').value,
+    rain_evap: +$('rainEvap').value / 100 };
   s.engine = { ...(s.engine || {}), steady_environment: $('optSteady').checked, overlap_nests: $('overlapNests').checked };
   s.speed_target = speedTargetAsk();
   s.realtime_chase = realtimeAsk();
@@ -750,6 +752,14 @@ function fillPhysics(d) {
   }
   S.suites = d.suites || [];
   sel.onchange = showSuite;
+  mp.onchange = showRainEvap;
+  $('rainEvap').oninput = showRainEvap;
+}
+
+// Thompson's rain evaporation against WRF's own rate (microtweaks.py); the other schemes have no such setting
+function showRainEvap() {
+  $('rainEvapVal').textContent = $('rainEvap').value + '%' + (+$('rainEvap').value === 100 ? ' (WRF)' : '');
+  $('evapRow').classList.toggle('hidden', !['8', '28', '38'].includes($('physMp').value));
 }
 
 // the sounding's Surface heating is skipped for a land-surface suite without the steady environment (sim._double_heating)
@@ -771,6 +781,7 @@ function showSuite() {
   const s = (S.suites || []).find(x => x.id === id);
   $('physMp').disabled = !!s;
   if (s) $('physMp').value = String(s.mp_physics);
+  showRainEvap();
   $('landRow').classList.toggle('hidden', !(s && s.surface));
   $('lesRow').classList.toggle('hidden', !(s && s.surface));   // the built-in core has no PBL scheme to switch off
   // a suite with surface physics runs on a ground-fixed grid (sim.py): say so where the grid motion is set

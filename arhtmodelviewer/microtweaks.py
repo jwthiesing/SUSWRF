@@ -8,17 +8,22 @@ evaporation is the lever left.  gpuwm passes every CUDA unit through gpuwm.physi
 compiling it, and its headers through kernels._extra_header_text: both are wrapped here to multiply the evaporation
 rate, after WRF's cap to what the air can take, by RAIN_EVAP -- in all four Thompson variants (mp 8 classic and
 fused column, mp 28 aerosol-aware, the WRF 3.9 fork).  The installed runtime is not touched; compiled kernels are
-cached by their source, so a scaled build never mixes with a plain one.  Process-wide: set before the first step.
-The environment variable ARHT_RAIN_EVAP overrides it (tests)."""
+cached by their source, so a scaled build never mixes with a plain one.  Each run sets it when it builds (set_scale;
+the Physics tab's Rain evaporation, settings physics.rain_evap); it is process-wide, and a process has one run at a
+time.  The environment variable ARHT_RAIN_EVAP overrides them all (tests)."""
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
+import sys
 
 log = logging.getLogger(__name__)
 
 RAIN_EVAP = 0.6          # x Thompson's rain evaporation rate (1 = WRF's own)
+LEAST, MOST = 0.0, 1.5   # what a run may ask for
+THOMPSON = (8, 28, 38)   # the mp_physics it works on
 
 _RULES = (
     # aerosol-aware (thompson_aerosol_sat.cu), classic (thompson_classic.cu), the 3.9 fork (thompson_fork.cu)
@@ -31,11 +36,16 @@ _RULES = (
 _DONE = {"installed": False, "scale": 1.0, "edits": {}}
 
 
-def scale() -> float:
-    try:
-        return float(os.environ.get("ARHT_RAIN_EVAP", RAIN_EVAP))
-    except ValueError:
-        return RAIN_EVAP
+def scale(asked=None) -> float:
+    """The scale for a run that asks for ``asked`` (None: the default), within LEAST..MOST."""
+    for v in (os.environ.get("ARHT_RAIN_EVAP"), asked):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(v):
+            return min(max(v, LEAST), MOST)
+    return RAIN_EVAP
 
 
 def _edit(name: str, text: str) -> str:
@@ -58,8 +68,6 @@ def install() -> None:
         return
     _DONE["installed"] = True
     _DONE["scale"] = scale()
-    if abs(_DONE["scale"] - 1.0) < 1e-6:
-        return
     try:
         import gpuwm.physics_params as pp
         import gpuwm.core.kernels as kk
@@ -78,6 +86,36 @@ def install() -> None:
     kk._extra_header_text = _extra_header_text
 
 
-def describe() -> str:
+def set_scale(asked=None) -> float:
+    """The scale for the run about to build (no other may be stepping): Thompson's kernels are made again if it changed."""
+    install()
+    s = scale(asked)
+    if abs(s - _DONE["scale"]) > 1e-6:
+        _DONE["scale"] = s
+        _DONE["edits"] = {}
+        _forget()
+    return s
+
+
+def _forget() -> None:
+    """Drop the kernels gpuwm holds in memory (their source is asked for again; those on disk go by their source)."""
+    for name, mod in list(sys.modules.items()):
+        if mod is None or not (name == "gpuwm.core.kernels" or name.startswith("gpuwm.core.thompson")):
+            continue
+        for key, held in list(vars(mod).items()):
+            if key in ("_MODULES", "_AEROSOL_MODULES", "_FAST_CB_MOD") and isinstance(held, dict):
+                held.clear()
+            elif (hasattr(held, "cache_clear") and getattr(held, "__module__", "") == name
+                  and (name == "gpuwm.core.kernels" or "module" in key.lower() or "kernel" in key.lower())):
+                held.cache_clear()
+    settled = sys.modules.get("gpuwm.core.settled")
+    if settled is not None:
+        settled.forget()
+
+
+def describe(mp=None) -> str:
+    """A note for the run's list ("" where nothing is scaled: WRF's own rate, or microphysics other than Thompson)."""
     s = _DONE["scale"]
-    return "" if abs(s - 1.0) < 1e-6 else f"Thompson rain evaporation x{s:.2f} (the cold-pool fix)"
+    if abs(s - 1.0) < 1e-6 or (mp is not None and int(mp) not in THOMPSON):
+        return ""
+    return f"Thompson rain evaporation x{s:.2f} (" + ("the cold-pool fix)" if abs(s - RAIN_EVAP) < 1e-6 else "set in the Physics tab; 1 = WRF's own)")

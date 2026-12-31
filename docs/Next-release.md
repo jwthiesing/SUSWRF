@@ -42,6 +42,7 @@
 
 ### Microphysics, on every system
 
+- With a Thompson scheme, **Rain evaporation** in the Physics tab sets how fast rain evaporates, from 0 to 150% of WRF's rate. It was fixed at 60%, which is still the default.
 - The microphysics menu uses the names in the WRF Users' Guide.
 - Thompson Aerosol-aware (the default) and Thompson Hail/Graupel/Aerosol can start from WRF's monthly aerosols for the run's place and date, so storms form in cleaner or dirtier air as they would there. On a Mac the first start downloads the file (155 MB). Elsewhere a run uses it if it is in `runtime/home/.gpuwm/wif`, and otherwise takes the same made-up profile as before.
 - Air that blows in through a domain's edges now carries aerosols. Before, it carried none, and a long run slowly lost them. NSSL's and WDM6's cloud nuclei no longer fade at the edges either.

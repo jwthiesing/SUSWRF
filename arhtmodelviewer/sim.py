@@ -51,7 +51,7 @@ DEFAULT_SETTINGS = {
     # Coriolis on and the steady environment on (the user's defaults, 2026-11-03)
     "physics": {"coriolis": True, "surface_drag": True, "roughness": "landcover", "z0": 0.1, "mp_physics": 28,
                 "suite": "thompson-mp8-ysu-mm5-noah-rrtmg-legacy-v1", "les": False, "weno_scalars": False, "soil_moisture": 0.25,
-                "vegetation": 50.0},
+                "vegetation": 50.0, "rain_evap": microtweaks.RAIN_EVAP},   # x Thompson's rain evaporation (1 = WRF's own)
     "map": {"lat0": 35.2, "lon0": -97.6},
     "start_time": "1999-05-03T21:30:00Z",
     "speed_limit": 0.0,
@@ -792,8 +792,7 @@ class Simulation:
         from . import backend as _backend
         if _backend.note():
             self.notes.append(_backend.note())
-        if microtweaks.describe():
-            self.notes.append(microtweaks.describe())
+        microtweaks.set_scale(ph.get("rain_evap"))
         if self._heating_skipped:
             self.notes.append("the sounding's Surface heating is not used: the physics suite's land surface heats the "
                               "ground itself as the run goes (turn on the steady environment to keep the pre-heating "
@@ -836,11 +835,13 @@ class Simulation:
             follow, motion = False, (0.0, 0.0)
         self.ground_fixed = False                # a physics suite holds the grid to the ground
         self._domain_motion = None
+        mp = phys.mp_physics
         if phys.suite:
             from .environment import physics_suites
             suite = next((x for x in physics_suites() if x["id"] == phys.suite), None)
             if suite is None:
                 raise ValueError(f"unknown ArWen physics suite {phys.suite!r}")
+            mp = suite["mp_physics"]
             if suite["surface"] and (motion[0] or motion[1]):
                 # the domain moves with it instead (Engine.domain_motion), or follows its storms (None)
                 self._domain_motion = None if follow else motion
@@ -850,6 +851,8 @@ class Simulation:
                 follow = False
                 self.ground_fixed = True
                 self.notes.append("the grid is fixed to the ground: the suite's surface layer needs ground-relative winds")
+        if microtweaks.describe(mp):
+            self.notes.append(microtweaks.describe(mp))
         tr = s.get("terrain") or {}
         self.terrain_on = bool(tr.get("on"))
         if self.terrain_on and (hc.get("on") or self._syn_cfg().get("on")):
