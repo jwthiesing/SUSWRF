@@ -28,6 +28,7 @@
 - Once a computer has kept up again for 30 seconds, the resolution also comes back quickly after the next dip. Picking a Resolution starts it again at full detail.
 - Smoke, flames, sparks and the fire's glow no longer show through a tornado, its dust, rain or cloud in front of them.
 - With Temporal clouds off, storms no longer show stray white specks at cloud edges.
+- With Temporal clouds on, thin cloud such as wisps and weak funnels no longer fades out or goes missing.
 - The camera now zooms out to 0.7× as well as in to 8×: hold **−**, turn the wheel (with Shift outside first person), or press Shift+Z. In the driver's view, the dashboard and window posts follow the zoom.
 - Pressing **G** (or the key you bound to Go somewhere) again now closes the big map without moving you.
 
@@ -70,6 +71,8 @@
 - Overlapping nests with the same grid spacing now exchange the air they share. Before, each simulated it on its own and they drifted apart, which left a straight seam in the storm, for example between two tornado zooms. Storms in overlapping nests come out different from before.
 - Tornado zooms near each other share an outer nest when both fit in it. This needs storm nests to be on.
 - Two tornado zooms that stay almost on top of each other for a minute of model time merge into one.
+- A tornado zoom no longer sends out waves when it is placed or jumps. The air it took in, and its edges at every step, had pressures up to 10 hPa off. Runs with a tornado zoom come out different from before.
+- The auto zoom leaves a very weak spin for its storm's own rotation. It takes five minutes of model time with light winds, almost no pressure drop, no tornado and no strengthening, and a clearly stronger rotation more than 3 km away.
 - Fronts no longer stall at the edge of a nest. They pass through nests and tornado zooms at their set speed, so runs with fronts and nests come out different from before.
 - A nest can be added by hand in a run started without nests, and while a tornado zoom is running. If one can't be added or moved, the map says why.
 - **Nests at once** now starts at 1. It was 2. Saved setups keep their own number.
