@@ -2049,7 +2049,7 @@ const Chase = (() => {
   // G: the big map -- a click on a chaser watches them, anywhere else flies the free camera there
   async function specGo() {
     if (pick.open) return;
-    const p = await openPicker('Click a chaser to watch them, or anywhere to fly there · wheel: zoom · drag: pan · Esc: cancel');
+    const p = await openPicker(`Click a chaser to watch them, or anywhere to fly there · wheel: zoom · drag: pan · ${keyLabel('KeyG')} or Esc: close`);
     const s = storm();
     if (p === 'auto' && s) { specFlyTo(...startNear(s, 8000)); return; }
     if (!Array.isArray(p)) return;
@@ -3047,7 +3047,7 @@ const Chase = (() => {
     if (st.spec) { specGo(); return; }
     if (!st.car || pick.open) return;
     if (st.foot) { say('Get back in the car (F) to teleport', 2000); return; }
-    const p = await openPicker('Click where you want to go · wheel: zoom · drag: pan · Esc: cancel');
+    const p = await openPicker(`Click where you want to go · wheel: zoom · drag: pan · ${keyLabel('KeyG')} or Esc: close`);
     const s = storm();
     if (p === 'auto' && s) teleport(...startNear(s, 12000));
     else if (Array.isArray(p)) teleport(p[0], p[1]);
@@ -3536,7 +3536,7 @@ const Chase = (() => {
       // the keyboard (a dropdown, a slider, a button) lets go of it instead of eating W A S D and the arrows
       const t = e.target, tag = t && t.tagName;
       if (!st.started || (tag === 'INPUT' && ['text', 'number', 'search', 'password'].includes(t.type)) || tag === 'TEXTAREA') return;
-      if (pick.open) { if (e.code === 'Escape') closePicker(null); return; }       // the big map has the keys
+      if (pick.open) { if (e.code === 'Escape' || (e.code === 'KeyG' && !e.repeat && st.car)) closePicker(null); return; }   // the big map has the keys; G closes it as it opened it (no car yet: the start's map)
       if ((e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'KeyY') && !e.repeat && $('chatInput')) {
         e.preventDefault();
         $('chatInput').focus();

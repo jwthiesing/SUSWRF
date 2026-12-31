@@ -26,6 +26,7 @@
 - Once a computer has kept up again for 30 seconds, the resolution also comes back quickly after the next dip. Picking a Resolution starts it again at full detail.
 - Smoke, flames, sparks and the fire's glow no longer show through a tornado, its dust, rain or cloud in front of them.
 - With Temporal clouds off, storms no longer show stray white specks at cloud edges.
+- Pressing **G** (or the key you bound to Go somewhere) again now closes the big map without moving you.
 
 ### Soundings from the internet
 
