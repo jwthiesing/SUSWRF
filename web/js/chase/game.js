@@ -147,11 +147,17 @@ const Chase = (() => {
   }
   // Resolution on a Mac: 720p, 1080p or 1440p.  Automatic (the default): the window's own size, at most 1080 lines -- a Retina
   // screen has several times the pixels a cloud needs -- and at most 720 once this Mac has been at the lowest dynamic
-  // resolution for RES_SLOW ms, or too slow at it for RES_OVER: it cannot hold 1080.  Kept until the page is left: going back would bring the load back
+  // resolution for RES_SLOW ms, or too slow at it for RES_OVER: it cannot hold 1080.  Kept until the page is left: going back would bring the load back.
+  // Not while this Mac also runs the storm: a frame's time then has the model's work on the same GPU in it and says nothing of
+  // what the Mac can draw.  The dynamic resolution follows that load, and comes back; once the run stops it is judged anew
   const ON_MAC = /^Mac/.test(navigator.platform || ''), MAC_RES = ['auto', '1440', '1080', '720'], RES_SLOW = 8000, RES_OVER = 4000;
+  const runsStorm = () => { const r = st.run; return !!r && r.status === 'running' && !r.testdrive && !r.replay && Net.local; };
   function macLines() {
     if (!ON_MAC) return 0;
-    if (!st.res720 && st.vis.res === 'auto' && Render.lowFor && (Render.lowFor() >= RES_SLOW || Render.overFor() >= RES_OVER) && Render.mainReady()) {
+    const shared = runsStorm();
+    if (st.gpuShared && !shared) Render.budgetAnew();
+    st.gpuShared = shared;
+    if (!shared && !st.res720 && st.vis.res === 'auto' && Render.lowFor && (Render.lowFor() >= RES_SLOW || Render.overFor() >= RES_OVER) && Render.mainReady()) {
       st.res720 = true; Render.budgetAnew(.75); camCut('settings: res'); showVis();
       say('This Mac cannot keep up at 1080p: now drawing at 720p (Settings, Display, Resolution)', 6000);
     }
