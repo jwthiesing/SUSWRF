@@ -185,9 +185,11 @@ def runtime():
 _ASM_OPS = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
 _ASM_RN = re.compile(r'asm\s*(?:volatile\s*)?\(\s*"(add|sub|mul|div)\.rn\.f(32|64)\s+%0\s*,\s*%1\s*,\s*%2\s*;"\s*'
                      r':\s*"=[fd]"\s*\(\s*(\w+)\s*\)\s*:\s*"[fd]"\s*\(\s*([^()]+?)\s*\)\s*,\s*"[fd]"\s*\(\s*([^()]+?)\s*\)\s*\)')
-#: MYNN's a > b, in PTX so that numbers next to nothing are not taken as zero: plain C++ does not
-_ASM_GT = re.compile(r'asm\s*\(\s*"\{ \.reg \.pred q; setp\.gt\.f32 q, %1, %2; selp\.u32 %0, 1, 0, q; \}"\s*'
-                     r':\s*"=r"\s*\(\s*(\w+)\s*\)\s*:\s*"f"\s*\(\s*(\w+)\s*\)\s*,\s*"f"\s*\(\s*(\w+)\s*\)\s*\)')
+#: MYNN's comparisons, in PTX so that numbers next to nothing are not taken as zero: plain C++ does not
+_TESTS = dict(eq="{0} == {1}", ne="({0} < {1} || {0} > {1})", lt="{0} < {1}", le="{0} <= {1}", gt="{0} > {1}", ge="{0} >= {1}")      # (each false beside a NaN)
+_ASM_TEST = re.compile(r'asm\s*\(\s*"\{ \.reg \.pred (%*\w+); setp\.(eq|ne|lt|le|gt|ge)\.f32 \1,\s*%1,\s*%2; selp\.u32 %0,\s*1,\s*0,\s*(?:"\s*")?\1; \}"\s*'
+                       r':\s*"=r"\s*\(\s*(\w+)\s*\)\s*:\s*"f"\s*\(\s*(\w+)\s*\)\s*,\s*"f"\s*\(\s*(\w+)\s*\)\s*\)')
+_ASM_TRAP = re.compile(r'\basm\s*(?:volatile\s*)?\(\s*"trap;"\s*\)')                       # (a native STOP)
 _EXTERN_SHARED = re.compile(r"extern\s+__shared__\s+(?:__align__\s*\(\s*\d+\s*\)\s+)?"
                             r"((?:unsigned\s+|signed\s+|const\s+)*[A-Za-z_]\w*)\s+(?:__align__\s*\(\s*\d+\s*\)\s+)?"
                             r"([A-Za-z_]\w*)\s*\[\s*\]\s*;")
@@ -205,17 +207,63 @@ if os.name != "nt":                          # the same kernel under ArWen 3.1's
     _LANE_SAFE |= {"pd_renorm_apply"}
 
 
+#: a module's tables without values: its owner fills them through get_global (Noah-MP's constants)
+_TABLE = re.compile(r"__constant__\s+(?:const\s+)?(?:\w+\s+)+?(\w+)\s*(?:\[[^\]=;]*\]\s*)*;")
+
+
 #: ArWen's legacy RRTMG starts only if its rp_max gives the bits of the host's NumPy.  Of +0 and -0 the kernel's text gives the
 #: second, as NumPy does on x64; NumPy on ARM gives +0, as fmaxf does there (the NaNs are taken before it)
 _RP_MAX = re.compile(r"(\bfloat rp_max\(float a, float b\) \{\s*return isnan\(a\) \? a : \(isnan\(b\) \? b : )\(a > b \? a : b\)")
 
 
+_RESPELLED = re.compile(r"(?m)^#undef __global__\r?\n#define __global__ __device__\r?\n(.*?)^#undef __global__\r?\n#define __global__ __location__\(global\)\r?\n", re.S)
+
+
+def one_meaning(code: str) -> str:
+    """ArWen compiles RUC's kernels a second time, as functions a fused kernel calls, by giving ``__global__`` another meaning for a stretch.
+    What reads the text here looks for the word, so that stretch says ``__device__`` instead."""
+    if "#define __global__ __device__" not in code:
+        return code
+    return _RESPELLED.sub(lambda m: re.sub(r"\b__global__\b", "__device__", m.group(1)), code)
+
+
+def instantiated(code: str, expressions) -> tuple[str, dict[str, str]]:
+    """A module whose kernels are templates over one whole number (MYNN's mixing of N species at a time) as one with a plain kernel for each
+    ``name<n>`` asked for: (the text, {expression: its kernel})."""
+    names, wanted = {}, {}
+    for e in expressions:
+        m = re.fullmatch(r"\s*(\w+)\s*<\s*(\d+)\s*>\s*", e)
+        if not m:
+            raise NotImplementedError(f"the CPU backend does not instantiate {e!r}")
+        names[e] = f"{m.group(1)}_of_{m.group(2)}"
+        wanted.setdefault(m.group(1), []).append(m.group(2))
+    for name, counts in wanted.items():
+        found = list(re.finditer(rf"template\s*<\s*int\s+(\w+)\s*>\s*(?=__global__\s+void\s+{name}\s*\()", code))
+        if len(found) != 1:
+            raise NotImplementedError(f"the CPU backend does not instantiate templated kernels like {name}")
+        m = found[0]
+        i = code.index("{", m.end())
+        depth, j = 0, i
+        while True:
+            depth += (code[j] == "{") - (code[j] == "}")
+            j += 1
+            if not depth:
+                break
+        text = _strip_comments(code[m.end():j])
+        if text.count("{") != text.count("}"):
+            raise NotImplementedError(f"the CPU backend does not instantiate templated kernels like {name}")
+        copies = [re.sub(rf"\b{m.group(1)}\b", n, re.sub(rf"\b{name}\b", f"{name}_of_{n}", text, count=1)) for n in dict.fromkeys(counts)]
+        code = code[:m.start()] + "\n".join('extern "C" ' + c for c in copies) + code[j:]
+    return code, names
+
+
 def _cpp_source(code: str) -> str:
     """The CUDA source as C++ for cuda_cpu.h (inline PTX and extern shared rewritten)."""
     code = _ASM_RN.sub(lambda m: f"{m.group(3)} = ({m.group(4)}) {_ASM_OPS[m.group(1)]} ({m.group(5)})", code)
-    code = _ASM_GT.sub(r"\1 = (\2) > (\3) ? 1u : 0u", code)
-    if re.search(r"\basm\s*(?:volatile\s*)?\(", code):
-        bad = re.search(r"\basm\s*(?:volatile\s*)?\([^;]*;", code).group(0)
+    code = _ASM_TEST.sub(lambda m: f"{m.group(3)} = {_TESTS[m.group(2)].format(m.group(4), m.group(5))} ? 1u : 0u", code)
+    code = _ASM_TRAP.sub("__trap()", code)
+    if re.search(r"\basm\s*(?:volatile\s*)?\(", code) and re.search(r"\basm\s*(?:volatile\s*)?\(", _strip_comments(code)):
+        bad = re.search(r"\basm\s*(?:volatile\s*)?\([^;]*;", _strip_comments(code)).group(0)
         raise CompileError(f"inline PTX the CPU backend does not translate: {bad[:200]}")
     code = _EXTERN_SHARED.sub(lambda m: f"{m.group(1)}* {m.group(2)} = ({m.group(1)}*)__cc_dyn_smem();", code)
     if platform.machine().lower() in ("arm64", "aarch64"):
@@ -396,12 +444,16 @@ class _Image:
 
     def __init__(self, code: str, options=(), what: str = "a kernel module"):
         flags, _ = _compile_options(options)
+        code = one_meaning(code)
         cpp = _cpp_source(code)
         key_src = "\n".join([_compiler_id(), " ".join(flags), cpp])
         if os.name != "nt":
             key_src += "\nindexed 1 " + " ".join(sorted(_LANE_SAFE))     # (what the text above does not show)
             if _BRACED_DEFAULT.search(code):
                 key_src += "\nbraced defaults 1"
+        tables = _TABLE.search(_strip_comments(code)) is not None
+        if tables:
+            key_src += "\ntables 1"
         key = hashlib.sha256(key_src.encode("utf-8")).hexdigest()[:32]
         meta = CACHE / f"{key}.json"
         kern = None
@@ -429,6 +481,9 @@ class _Image:
             cpp = _indexed(cpp)
         exports += "".join(f'\nextern "C" __declspec(dllexport) int __cc_launch_{k}(const __cc_launch_t* L) '
                            f"{{ return __cc_launch_{own[k]}(L); }}" for k in shared)
+        if tables:
+            exports += "".join(f'\nextern "C" __declspec(dllexport) void* __cc_table_{k}() {{ return (void*)&{k}; }}'
+                               for k in dict.fromkeys(_TABLE.findall(pre or _preprocessed(code, tuple(flags)))))
         full = '#include "cuda_cpu.h"\n#line 1 "kernel.cu"\n' + cpp + "\n\n" + exports + "\n"
         path = _build_dll(full, key, what, flags)
         if not meta.exists():
@@ -438,6 +493,15 @@ class _Image:
         self.kernels = kern
         self.path = path
         self._functions: dict[str, ctypes._CFuncPtr] = {}
+
+    def table(self, name: str) -> int:
+        """The address of a table the module leaves to be filled."""
+        try:
+            f = self.lib["__cc_table_" + name]
+        except AttributeError:
+            raise KeyError(f"no table {name!r} to fill in the module") from None
+        f.restype = ctypes.c_void_p
+        return f()
 
     def launcher(self, name: str):
         f = self._functions.get(name)
@@ -565,10 +629,11 @@ class RawModule:
 
     def __init__(self, code=None, *, path=None, options=(), backend="nvrtc", translate_cucomplex=False,
                  enable_cooperative_groups=False, name_expressions=None, jitify=False):
-        if name_expressions:
-            raise NotImplementedError("the CPU backend does not instantiate templated kernels (name_expressions)")
         if code is None and path is not None:
             code = Path(path).read_text(encoding="utf-8")
+        self._names = {}
+        if name_expressions:
+            code, self._names = instantiated(code, name_expressions)
         self.code = code
         self.options = tuple(options or ())
         self.backend = backend
@@ -591,6 +656,7 @@ class RawModule:
         return self.compile()
 
     def get_function(self, name):
+        name = self._names.get(name, name)
         f = self._functions.get(name)
         if f is None:
             self.compile()
@@ -598,7 +664,9 @@ class RawModule:
         return f
 
     def get_global(self, name):
-        raise NotImplementedError("the CPU backend has no device globals (get_global)")
+        from .arrays import MemoryPointer
+        self.compile()
+        return MemoryPointer(ptr=self._image.table(name), owner=self._image)
 
 
 class RawKernel:
@@ -666,7 +734,7 @@ class Module:
         return f
 
     def get_global_var(self, name):
-        raise NotImplementedError("the CPU backend has no device globals")
+        return self._image.table(name)
 
     get_global = get_global_var
 
@@ -932,8 +1000,25 @@ extern "C" __declspec(dllexport) void __cc_ew_chunk_direct(void* vc, long long b
 
 
 class ReductionKernel:
-    """cupy.ReductionKernel, evaluated with NumPy (map, then reduce over the axes)."""
+    """cupy.ReductionKernel for the reductions of whole numbers that have NumPy's own function: the map as an ElementwiseKernel, NumPy the rest."""
+    _MAP = ElementwiseKernel
+    _BY = {"a|b": np.bitwise_or, "a||b": np.logical_or, "a+b": np.add}
 
     def __init__(self, in_params, out_params, map_expr, reduce_expr, post_map_expr, identity, name="reduce_kernel",
                  reduce_type=None, reduce_dims=True, preamble="", options=()):
-        raise NotImplementedError(f"ReductionKernel {name}: not available on the CPU backend yet")
+        out = _parse_params(out_params)
+        by = self._BY.get(re.sub(r"\s", "", reduce_expr))
+        if by is None or len(out) != 1 or not _is_dtype(out[0][0]) or np.dtype(out[0][0]).kind not in "iub" or reduce_type is not None \
+                or re.sub(r"\s", "", post_map_expr) != f"{out[0][1]}=a" or str(identity) not in ("0", "false"):
+            raise NotImplementedError(f"ReductionKernel {name}: not available on the CPU backend yet")
+        self.name, self._by, self._type = name, by, np.dtype(out[0][0])
+        self._map = self._MAP(in_params, out_params, f"{out[0][1]} = ({map_expr})", name + "_map", preamble=preamble, options=options)
+
+    def __call__(self, *args, axis=None, keepdims=False, out=None, stream=None):
+        import cupy as cp
+        found = self._by.reduce(cp.asnumpy(self._map(*args)), axis=axis, keepdims=keepdims)
+        found = cp.asarray(np.asarray(found, dtype=self._type))
+        if out is None:
+            return found
+        out[...] = found
+        return out

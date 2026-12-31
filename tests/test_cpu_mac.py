@@ -54,6 +54,13 @@ assert ff.greatest('d', d=d) == d.max() and ff.smallest('d', d=d) == d.min() and
 assert ff.count('m', m=m) == m.sum() and ff.first_smallest('d', d=d) == (d.min(), np.unravel_index(d.argmin(), d.shape))
 assert ff.total('d', d=d) == d.sum() and ff.total('b', b=b) == b.sum(dtype='f8') and ff.mean(b) == float(b.mean())
 
+# a mask, its cells and its fingerprint
+import hashlib
+one, two = rng.randint(0, 4, (31, 17)).astype('u1'), (rng.randn(31, 17) * (rng.rand(31, 17) < .5)).astype('f4')
+for test, cells in dict(nonzero=one != 0, equal=one == 2, other=(one != 0) & (one != 2), both=(one != 0) & (two != 0), without=(one != 0) & (two == 0), either=(one != 0) | (two != 0)).items():
+    want = np.flatnonzero(cells).tolist()
+    assert ha.mask_digest(test, one, two, code=2, limit=5) == (hashlib.sha256(np.packbits(cells.ravel(), bitorder='little').tobytes()).hexdigest(), len(want), want[:5]), test
+
 # RUC's soil at a cold start: the bits of ArWen's own form of it, a column at a time
 from gpuwm.core import ruc
 row = lambda *v: NS(values=v)
@@ -64,6 +71,39 @@ t0[:, 5] = np.float32(273.15)
 kinds, uses, icy = rng.randint(1, 20, n).astype('i4'), rng.randint(1, 21, n).astype('i4'), np.where(rng.rand(n) < .1, 1, 0).astype('f4')
 got, want = (f(t0, w0, kinds, uses, icy, bundle=table, vegetation=plants) for f in (ruc._cold_start_columns, ruc._cold_start_columns_reference))
 assert (want[1] > 0).any() and [bits(a) for a in got] == [bits(a) for a in want]
+
+# the cells of a mask: their different values, and they themselves side by side
+kinds = np.where(rng.rand(31, 17) < .05, np.nan, rng.randint(-3, 9, (31, 17)).astype('f8'))
+for limit in (3, 50):
+    assert ha.flagged_distinct(kinds, one > 1, limit) == np.unique(kinds[(one > 1) & np.isfinite(kinds)])[:limit].tolist()
+for whole in (np.stack([kinds, 2 * kinds]).astype('f4'), kinds):
+    side = ha.take_flagged(whole, one > 1); assert bits(side) == bits(whole[..., one > 1])
+    want = whole.copy(); want[..., one > 1] = side[..., ::-1]
+    assert bits(ha.put_flagged(whole.copy(), one > 1, side[..., ::-1])) == bits(want)
+
+# sums of fields, and of a field and a number
+for kind in ('f4', 'f8'):
+    one_, two = (rng.randn(3, 40, 50).astype(kind) for _ in 'ab')
+    for by, other in ((two, two), (300.0, np.dtype(kind).type(300)), (0.1, np.dtype(kind).type(.1))):
+        assert bits(ha.plus(one_, by)) == bits(one_ + other) and bits(ha.less(one_, by)) == bits(one_ - other)
+
+# any cell, how many cells
+x = cp.asarray(np.array([[1, np.nan, 3], [0, 5, 6]], 'f4'))
+wrong = cp.ReductionKernel("T x", "int32 y", "isfinite(x) ? 0 : 1", "a | b", "y = a", "0", "wrong")
+assert int(wrong(x)) == 1 and int(wrong(x[1])) == 0 and wrong(x, axis=1).get().tolist() == [1, 0]
+assert int(cp.ReductionKernel("float32 a, float32 b", "uint64 n", "a == b ? 1 : 0", "a + b", "n = a", "0", "same")(x, np.float32(3))) == 1
+
+# kernels made for a number of fields
+kernel = cp.RawModule(code='template <int N>\n__global__ void sum(const float* x, float* y) { float s = 0; for (int k = 0; k < N; ++k) { s += x[k]; } y[0] = s * N; }',
+                      name_expressions=['sum<1>', 'sum<3>'])
+y = cp.zeros(2, 'f4'); x = cp.arange(1, 5, dtype='f4')
+kernel.get_function('sum<1>')(1, 1, (x, y)); kernel.get_function('sum<3>')(1, 1, (x, y[1:])); assert y.get().tolist() == [1, 18]
+
+# a module's tables, which its owner fills
+kernel = cp.RawModule(code='__constant__ double t[3];\n__constant__ float one;\nextern "C" __global__ void f(double* y) { y[threadIdx.x] = t[threadIdx.x] * one; }')
+for name, v in dict(t=np.array([1.5, -2, 1e300]), one=np.array([2], 'f4')).items():
+    cp.ndarray(v.shape, dtype=v.dtype, memptr=kernel.get_global(name))[...] = cp.asarray(v)
+y = cp.zeros(3); kernel.get_function('f')(1, 3, (y,)); assert y.get().tolist() == [3.0, -4.0, 2e300]
 
 # a start state over terrain: its base state has three dimensions
 c = d.astype('f4')

@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import os
+import sys
 import time
 
 BATCH_SIDES = False       # (measured slower on a real dryline run, 2026-11-19: off) a boundary frame's four sides' air masses in one call each (environment.airmass_sides)
@@ -210,6 +211,10 @@ _SUITE_SKIP = {"moist", "top_lid", "terrain_opt", "diff_6th_factor", "diff_6th_o
                "epssm", "mosaic_lu", "mosaic_soil", "usemonalb", "rdlai2d", "fractional_seaice"}
 
 
+#: a suite's settings that only its cumulus scheme reads
+_CUMULUS_ONLY = ("cudt_minutes", "maxiens", "maxens", "maxens2", "maxens3", "ensdim", "cu_diag", "cugd_avedx", "convtrans_avglen_m")
+
+
 def physics_suites(menu: bool = False) -> list[dict]:
     """ArWen's physics suites: id, label, maturity and components (``menu``: only those whose microphysics
     is in MICROPHYSICS_MENU, what the page offers)."""
@@ -225,7 +230,7 @@ def physics_suites(menu: bool = False) -> list[dict]:
                     "surface": bool(sw.get("sf_sfclay_physics") or sw.get("bl_pbl_physics")),
                     "radiation": bool(sw.get("ra_lw_physics") or sw.get("ra_sw_physics"))})
     if menu:
-        out = [s for s in out if s["mp_physics"] in _SUITE_MP]
+        out = [s for s in out if s["mp_physics"] in _SUITE_MP and not (sys.platform == "darwin" and s["mp_physics"] in MP_NOT_ON_MAC)]
         for s in out:
             if s["id"] == RECOMMENDED_SUITE:
                 s["label"] += " (best suite)"
@@ -347,7 +352,8 @@ class Environment:
             sw = {k: v for k, v in self.suite.items() if k not in _SUITE_SKIP and hasattr(cfg, k)}
             if g.dx < 3000.0:
                 sw["cu_physics"] = 0                   # convection-permitting: no cumulus scheme
-                sw.pop("cudt_minutes", None)
+                for k in _CUMULUS_ONLY:                # (ArWen refuses these without the scheme that reads them)
+                    sw.pop(k, None)
             if sw.get("sf_sfclay_physics"):
                 sw.update(isfflx=1, tke_drag_coefficient=0.0, tke_heat_flux=0.0)
             if ph.les:
@@ -388,6 +394,15 @@ class Environment:
         from gpuwm.core.physics_inventory import physics_enabled
         return bool(physics_enabled(cfg) or int(cfg.mp_physics) in (16, 18, 28, 38, 900))
 
+    def _thermal_inertia(self, lat) -> float:
+        """What the five-layer slab soil keeps its heat by (THERIN / 100 of WRF's LANDUSE.TBL), for the run's land and season, by landuse_init's rule."""
+        from gpuwm.core.landuse import LANDUSE_COLUMNS, load_landuse_table
+        table = load_landuse_table()
+        day = self.start_time.timetuple().tm_yday if self.start_time else 117
+        winter = (day < 105 or day > 288) != (float(np.mean(lat)) < 0)
+        row = table.values[min(2 if winter else 1, table.luseas) - 1, int(self.physics.landuse) - 1]
+        return float(np.float32(row[LANDUSE_COLUMNS.index("thermal_inertia")]) / np.float32(100.0))
+
     def attach_physics(self, s, cfg, rect=None) -> None:
         """gpuwm's physics driver for a state: uniform land (the sounding's surface
         temperature, the configured soil and vegetation), radiation at the run's
@@ -405,6 +420,8 @@ class Environment:
         t0 = self.surface_temperature()
         kw = dict(landmask=1.0, tsk=t0, soil_temperature=t0 - 2.0, soil_moisture=ph.soil_moisture,
                   ivgtyp=ph.landuse, isltyp=ph.soil_type, vegfra=ph.vegetation, tmn=t0 - 6.0)
+        if cfg.sf_surface_physics == 1:
+            kw["thermal_inertia"] = self._thermal_inertia(lat)
         if not cfg.ra_lw_physics:
             kw["glw"] = DECLARED_CONSTANT_GLW_WM2
         if cfg.ra_lw_physics or cfg.ra_sw_physics:

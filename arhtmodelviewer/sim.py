@@ -174,6 +174,9 @@ _DEBUG_OOM_AT = (sorted(float(v) for v in __import__("os").environ["ARHTMODELVIE
 
 
 def _debug_gpu_fault():
+    if "arhtmodelviewer.metal.rt" in sys.modules:           # (a Mac: as if the GPU had given up, told to another thread)
+        sys.modules["arhtmodelviewer.metal.rt"].GAVE_UP = "the GPU gave up on a batch of kernels: a test"
+        return
     import cupy as cp
     k = cp.RawKernel('extern "C" __global__ void bad(float* p) { p[(long long)1 << 40] = 1.0f; }', "bad")
     a = cp.zeros(1, cp.float32)
@@ -395,6 +398,8 @@ def gpu_fault(exc: BaseException) -> bool:
     address, launch failure, ...), as opposed to running out of memory."""
     name = type(exc).__name__
     text = str(exc)
+    if name == "MetalError":                # (a Mac's GPU: whatever stopped it, the processor can go on)
+        return True
     if (name not in ("CUDARuntimeError", "CUDADriverError") and "cudaError" not in text
             and "CUDA_ERROR" not in text):
         return False
@@ -413,7 +418,9 @@ def restart_after_gpu_fault(sim, exc: BaseException) -> None:
     except OSError:
         pass
     if os.environ.get("ARHTMODELVIEWER_SUPERVISED") == "1":
-        sim.error = (f"GPU error: {text}. The GPU engine is restarting (a few seconds); "
+        how = ("SUS-WRF is restarting with the model on the processor, which is slower" if type(exc).__name__ == "MetalError"
+               else "The GPU engine is restarting")
+        sim.error = (f"GPU error: {text}. {how} (a few seconds); "
                      f"start the run again. Level II files written so far are kept.\n" + (sim.error or ""))
         threading.Timer(3.0, os._exit, args=(RESTART_CODE,)).start()
     else:
@@ -1041,21 +1048,24 @@ class Simulation:
     MP_FALLBACK = 9
 
     def _suite(self, ph: dict):
-        """The physics suite to run, or None for the built-in core: a suite with Thompson needs its tables, and
-        suites are untested on the CPU backend -- without either, the run takes the built-in core (the
-        land-cover friction and Thompson-aerosol, or Milbrandt-Yau without tables) and says so.
-        ``ARHTMODELVIEWER_TEST_SUITES=1`` lets them through on the CPU and on a Mac's GPU, to test them."""
+        """The physics suite to run, or None for the built-in core: a suite with Thompson needs its tables, one with
+        CAM radiation those of CAM, and suites are untested on the CPU backend of Windows and Linux -- without either,
+        the run takes the built-in core (the land-cover friction and Thompson-aerosol, or Milbrandt-Yau without tables)
+        and says so.  A Mac runs them all but TEMPO's.  ``ARHTMODELVIEWER_TEST_SUITES=1`` lets every one through, to test it."""
         sid = ph.get("suite") or None
         if not sid:
             return None
         from . import backend
-        from .environment import physics_suites
+        from .environment import MP_NOT_ON_MAC, physics_suites
         suite = next((x for x in physics_suites() if x["id"] == sid), None)
         why = None
-        if backend.is_cpu() and not self._test_suites():
+        mac = sys.platform == "darwin"
+        if backend.is_cpu() and not mac and not self._test_suites():
             why = "physics suites are not tested on the CPU backend"
-        elif backend.on_metal() and not self._test_suites():
-            why = "physics suites are not tested on a Mac's GPU yet"
+        elif mac and suite is not None and suite["mp_physics"] in MP_NOT_ON_MAC and not self._test_suites():
+            why = "its microphysics is not available on a Mac"
+        elif mac and "cam3" in sid and not self._cam_tables():
+            why = "the tables of CAM radiation are not installed (python -m arhtmodelviewer.cam3_mac gets them)"
         elif suite is not None and suite["mp_physics"] in (8, 28) and not self._thompson_tables():
             why = f"its Thompson lookup tables are not installed ({self._get_tables()})"
         if why:
@@ -1079,6 +1089,11 @@ class Simulation:
     def _thompson_tables() -> bool:
         root = Path(os.environ.get("GPUWM_THOMPSON_TABLE_ROOT", ""))
         return root.is_dir() and any(root.iterdir())
+
+    @staticmethod
+    def _cam_tables() -> bool:
+        from .cam3_mac import missing
+        return not missing()
 
     def _microphysics(self, ph: dict) -> int:
         mp = int(ph.get("mp_physics", 28) or 28)
@@ -3269,6 +3284,8 @@ class Simulation:
             self._autosave_at = time.time() + AUTOSAVE_EVERY
             while not self._stop.is_set():
                 self.heartbeat = time.time()
+                if "arhtmodelviewer.metal.rt" in sys.modules and sys.modules["arhtmodelviewer.metal.rt"].GAVE_UP:
+                    raise sys.modules["arhtmodelviewer.metal.rt"].MetalError(sys.modules["arhtmodelviewer.metal.rt"].GAVE_UP)      # (told to another thread)
                 if self.heartbeat >= self._autosave_at:
                     self._autosave_at = self.heartbeat + AUTOSAVE_EVERY
                     self._autosave()

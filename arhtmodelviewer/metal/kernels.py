@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from arhtmodelviewer.cpu import kernels as _cpu
-from arhtmodelviewer.cpu.kernels import (CompileError, DEFAULT_ATTRIBUTES, IMAGE_MAGIC, ReductionKernel, _FUNC_IDS,  # noqa: F401
+from arhtmodelviewer.cpu.kernels import (CompileError, DEFAULT_ATTRIBUTES, IMAGE_MAGIC, _FUNC_IDS,  # noqa: F401
                                          _dims, make_image)
 
 from . import record, rt, translate
@@ -407,6 +407,8 @@ class Function:
         try:
             if not wanted(name):
                 raise NotOnMetal("kept on the CPU" if name in KEEP_ON_CPU else "wrong on this Mac's GPU" if name in record.failed() else "not asked for")
+            if module.filled:
+                raise NotOnMetal("its module's tables are filled at the start, in the processor's build")
             self._pipe = self._pipeline()
             if name in IDLE and IDLE[name] in self._pipe.names:
                 self._idle = self._pipe.names.index(IDLE[name])
@@ -544,13 +546,28 @@ class RawModule(_cpu.RawModule):
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
-        self._mine, self._lock, self._shared, self._image32 = {}, threading.RLock(), None, None
+        self._mine, self._lock, self._shared, self._image32, self._filled = {}, threading.RLock(), None, None, None
 
     def compile(self, log_stream=None):                                     # (each kernel compiles when it is asked for)
         return self
 
+    @property
+    def filled(self) -> bool:
+        """Whether this module has tables that its owner fills (get_global).  They are the processor's build's, of the text as it is, and so are its kernels."""
+        if self._filled is None:
+            self._filled = _cpu._TABLE.search(_cpu._strip_comments(self.code)) is not None
+        return self._filled
+
+    def get_global(self, name):
+        with self._lock:
+            _cpu.RawModule.compile(self)
+            return super().get_global(name)
+
     def _cpu_function(self, name, same_text=False):
         with self._lock:
+            if self.filled:
+                _cpu.RawModule.compile(self)
+                return _cpu.Function(self._image, name, self._ftz)
             if same_text and not CPU_BINARY32:
                 if self._image32 is None:
                     self._image32 = _cpu._Image(translate.source_for(self.code, self.options), self.options, what=_cpu._describe(self.code))
@@ -583,6 +600,7 @@ class RawModule(_cpu.RawModule):
         return self._shared
 
     def get_function(self, name):
+        name = self._names.get(name, name)
         with self._lock:
             f = self._mine.get(name)
             if f is None:
@@ -619,7 +637,7 @@ class Module:
         return self._module.get_function(name)
 
     def get_global_var(self, name):
-        raise NotImplementedError("the Metal backend has no device globals")
+        return self._module.get_global(name).ptr
 
     get_global = get_global_var
 
@@ -731,3 +749,7 @@ def report() -> str:
                      ([f"  software binary64: {', '.join(sorted(SOFT64))}"] if SOFT64 else []) +
                      ([f"  never checked: {', '.join(sorted(UNCHECKED))}"] if UNCHECKED else []) +
                      [f"  {k} x{n}: {REASONS.get(k, '')[:160]}" for k, n in sorted(off.items(), key=lambda x: -x[1])])
+
+
+class ReductionKernel(_cpu.ReductionKernel):
+    _MAP = ElementwiseKernel

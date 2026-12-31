@@ -102,7 +102,9 @@ class Tables(unittest.TestCase):
                 shutil.copy(f, d)
                 shutil.copy(f, Path(source) / {"CAMtr_volume_mixing_ratio": "CAMtr_volume_mixing_ratio.SSP245"}.get(f.name, f.name))
             with mock.patch.object(cam3_mac, "SOURCE", Path(source).as_uri() + "/"):
+                self.assertTrue(cam3_mac.missing(Path(d) / "none"))
                 self.assertFalse(cam3_mac.fetch(Path(d)))
+                self.assertFalse(cam3_mac.missing(Path(d)))
                 (Path(d) / "CAMtr_volume_mixing_ratio").unlink()
                 (Path(d) / "ozone.formatted").write_bytes(b"half")
                 self.assertTrue(cam3_mac.fetch(Path(d)))

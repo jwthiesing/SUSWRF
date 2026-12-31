@@ -51,3 +51,8 @@ def ctxGetCurrent() -> int:
 
 def deviceGetAttribute(attrib: int, device: int = 0) -> int:
     return 0
+
+
+def occupancyMaxActiveBlocksPerMultiprocessor(func: int, blockSize: int, dynamicSMemSize: int = 0) -> int:
+    """As a card's would be: by maxThreadsPerMultiProcessor alone (callers size their scratch by it; no result depends on it)."""
+    return max(1, 2048 // max(1, int(blockSize)))

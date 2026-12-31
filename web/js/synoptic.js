@@ -743,7 +743,7 @@ const Syn = (() => {
       if (!hrrrOn() || era5On()) return;
       $('hrrrNote').textContent = (d.available ? `${h.cycle.slice(0, 10)} ${h.cycle.slice(11, 13)}Z is there (out to ${d.max_fh} h).`
         : `${h.cycle.slice(0, 10)} ${h.cycle.slice(11, 13)}Z is not in the archive (too new, or before mid-2014?).`) +
-        (d.decoder ? '' : ' The HRRR decoder is not installed. Windows: run Setup.cmd once more. Linux: run Atmos-WRF-AMD.sh --setup. Mac: HRRR is not available yet.');
+        (d.decoder ? '' : ' The HRRR decoder is not installed. Windows: run Setup.cmd once more. Linux: run Atmos-WRF-AMD.sh --setup. Mac: run bash Atmos-WRF-Mac.command --setup.');
     } catch (e) { $('hrrrNote').textContent = 'Could not reach NOAA’s archive: ' + e.message; }
   }
 

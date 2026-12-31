@@ -18,6 +18,7 @@ named by ``GPUWM_CAM_TABLES_LIB``) is used instead.  Nothing here acts on Window
 """
 from __future__ import annotations
 
+import ctypes
 import calendar
 import json
 import math
@@ -286,6 +287,13 @@ class Tables:
         pass
 
 
+def missing(root: Path | None = None) -> bool:
+    """Whether one of CAM's files is not there (by name and size; reading them checks the rest)."""
+    from gpuwm.table_assets import CAM3_TABLE_ASSETS
+    root = Path(root or os.environ.get("GPUWM_CAM_TABLE_ROOT") or Path.home() / ".gpuwm/tables/cam3").expanduser()
+    return any(not (root / a.filename).is_file() for a in CAM3_TABLE_ASSETS)
+
+
 def fetch(root: Path | None = None) -> bool:
     """CAM's six files into ``root``, each held to ArWen's size and SHA-256 before it takes its name; True when one was missing."""
     import ssl
@@ -332,6 +340,9 @@ def _arrays_over_memory():
         if memptr is None:
             return np.ndarray.__new__(cls, shape, dtype, **how)
         block = memptr._owner
+        if not how and not isinstance(block, np.ndarray) and (block is not None or memptr.mem is not None):        # a module's own table (get_global)
+            size = math.prod((shape,) if isinstance(shape, int) else shape) * np.dtype(dtype).itemsize
+            return np.ndarray.__new__(cls, shape, dtype, buffer=(ctypes.c_char * size).from_address(memptr.ptr))
         if how or block is None or not block.flags.c_contiguous:
             raise TypeError("an array over memory needs a pointer that came from a contiguous array")
         shape, dtype = (shape,) if isinstance(shape, int) else tuple(shape), np.dtype(dtype)

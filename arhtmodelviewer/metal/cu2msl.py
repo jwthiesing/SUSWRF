@@ -11,8 +11,9 @@ RESERVED = "half thread device constant kernel vertex fragment sample access tex
 QUAL = r"(?:__device__|__host__|__forceinline__|__noinline__|inline|static|extern|__launch_bounds__\s*\([^)]*\)|\"C\")"
 ASM = re.compile(r'(?:__)?asm(?:__)?\s*(?:volatile\s*)?\(\s*"(add|sub|mul|div)\.rn\.f(32|64)\s+%0\s*,\s*%1\s*,\s*%2\s*;"\s*'
                  r':\s*"=[fd]"\s*\(\s*(\w+)\s*\)\s*:\s*"[fd]"\s*\(\s*([^()]+?)\s*\)\s*,\s*"[fd]"\s*\(\s*([^()]+?)\s*\)\s*\)')   # as cpu/kernels.py
-ASM_GT = re.compile(r'(?:__)?asm(?:__)?\s*\(\s*"\{ \.reg \.pred q; setp\.gt\.f32 q, %1, %2; selp\.u32 %0, 1, 0, q; \}"\s*'
-                    r':\s*"=r"\s*\(\s*(\w+)\s*\)\s*:\s*"f"\s*\(\s*(\w+)\s*\)\s*,\s*"f"\s*\(\s*(\w+)\s*\)\s*\)')                    # MYNN's a > b
+_TESTS = dict(eq="{0} == {1}", ne="({0} < {1} || {0} > {1})", lt="{0} < {1}", le="{0} <= {1}", gt="{0} > {1}", ge="{0} >= {1}")      # (each false beside a NaN)
+ASM_TEST = re.compile(r'(?:__)?asm(?:__)?\s*\(\s*"\{ \.reg \.pred (%*\w+); setp\.(eq|ne|lt|le|gt|ge)\.f32 \1,\s*%1,\s*%2; selp\.u32 %0,\s*1,\s*0,\s*(?:"\s*")?\1; \}"\s*'
+                       r':\s*"=r"\s*\(\s*(\w+)\s*\)\s*:\s*"f"\s*\(\s*(\w+)\s*\)\s*,\s*"f"\s*\(\s*(\w+)\s*\)\s*\)')
 class Untranslatable(Exception): pass
 
 def preprocess(code, options):
@@ -243,7 +244,7 @@ class Module:
     def __init__(self, code, options=()):
         s = preprocess(code, options)
         s = ASM.sub(lambda m: f"{m.group(3)} = ({m.group(4)}) {dict(add='+', sub='-', mul='*', div='/')[m.group(1)]} ({m.group(5)})", s)
-        s = ASM_GT.sub(r"\1 = (\2) > (\3) ? 1u : 0u", s)
+        s = ASM_TEST.sub(lambda m: f"{m.group(3)} = {_TESTS[m.group(2)].format(m.group(4), m.group(5))} ? 1u : 0u", s)
         self.raw = s
         s = re.sub(r"\b(" + "|".join(RESERVED) + r")\b", r"\1_v", s)
         s = re.sub(r"\bunsigned\s+long\s+long(\s+int)?\b|\blong\s+long\s+unsigned(\s+int)?\b|\bunsigned\s+long\b", "ulong", s)

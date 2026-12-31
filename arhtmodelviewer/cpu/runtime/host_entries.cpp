@@ -963,3 +963,116 @@ EXPORT int32_t gpuwm_ruc_cold_start_f32(const float* temperature, const float* m
     });
     return OK;
 }
+
+// SHA-256 of bytes as they come.
+struct Sha256 {
+    u32 h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    unsigned char part[64];
+    u64 length = 0;
+    void block() {
+        static const u32 K[64] = {
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74,
+            0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d,
+            0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e,
+            0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+            0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+        auto turn = [](u32 x, int n) { return x >> n | x << (32 - n); };
+        u32 w[64], v[8];
+        for (int i = 0; i < 16; ++i) w[i] = (u32)part[4 * i] << 24 | (u32)part[4 * i + 1] << 16 | (u32)part[4 * i + 2] << 8 | part[4 * i + 3];
+        for (int i = 16; i < 64; ++i)
+            w[i] = w[i - 16] + (turn(w[i - 15], 7) ^ turn(w[i - 15], 18) ^ w[i - 15] >> 3) + w[i - 7] + (turn(w[i - 2], 17) ^ turn(w[i - 2], 19) ^ w[i - 2] >> 10);
+        std::memcpy(v, h, sizeof v);
+        for (int i = 0; i < 64; ++i) {
+            const u32 a = v[7] + (turn(v[4], 6) ^ turn(v[4], 11) ^ turn(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + K[i] + w[i];
+            const u32 b = (turn(v[0], 2) ^ turn(v[0], 13) ^ turn(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
+            for (int j = 7; j > 0; --j) v[j] = v[j - 1];
+            v[4] += a; v[0] = a + b;
+        }
+        for (int i = 0; i < 8; ++i) h[i] += v[i];
+    }
+    void add(unsigned char x) { part[length++ % 64] = x; if (length % 64 == 0) block(); }
+    void finish(unsigned char* to) {
+        const u64 bits_in = length * 8;
+        add(0x80);
+        while (length % 64 != 56) add(0);
+        for (int i = 7; i >= 0; --i) add((unsigned char)(bits_in >> 8 * i));
+        for (int i = 0; i < 32; ++i) to[i] = (unsigned char)(h[i / 4] >> (24 - 8 * (i % 4)));
+    }
+};
+
+// A mask of one or two fields (ArWen's _TESTS), packed a bit a cell, the first cell lowest (as real.py's np.packbits): its SHA-256, how many
+// cells it holds and the first of them.
+EXPORT int32_t gpuwm_mask_digest(u32 op, const void* first, size_t first_size, const void* second, size_t second_size, uint8_t code, size_t length,
+                                 unsigned char* digest, u64* count, u64* places, size_t limit) {
+    auto sized = [](size_t n) { return n == 1 || n == 4 || n == 8; };
+    if (op > 5 || !sized(first_size) || !sized(second_size)) return ERR_DIMENSION;
+    if (!digest || !count || (limit && !places) || (length && (!first || !second))) return ERR_NULL;
+    auto at = [](const void* p, size_t size, size_t i) {
+        return size == 1 ? (double)((const uint8_t*)p)[i] : size == 4 ? (double)((const float*)p)[i] : ((const double*)p)[i];
+    };
+    Sha256 sum;
+    u64 found = 0;
+    unsigned char byte = 0;
+    for (size_t i = 0; i < length; ++i) {
+        const double a = at(first, first_size, i), b = op > 2 ? at(second, second_size, i) : 0.0;
+        const bool in = op == 0 ? a != 0.0 : op == 1 ? a == code : op == 2 ? a != 0.0 && a != code : op == 3 ? a != 0.0 && b != 0.0 : op == 4 ? a != 0.0 && b == 0.0
+                                                                                                                                             : a != 0.0 || b != 0.0;
+        if (in) { if (found < limit) places[found] = i; ++found; byte |= (unsigned char)(1u << i % 8); }
+        if (i % 8 == 7 || i + 1 == length) { sum.add(byte); byte = 0; }
+    }
+    sum.finish(digest);
+    *count = found;
+    return OK;
+}
+
+// The least different finite numbers of a mask's cells, in order: at most `limit`.
+EXPORT int32_t gpuwm_flagged_distinct_f64(const double* values, const uint8_t* flag, size_t length, size_t limit, double* out, u64* count) {
+    if (!count || (length && (!values || !flag)) || (limit && !out)) return ERR_NULL;
+    size_t held = 0;
+    for (size_t i = 0; i < length; ++i) {
+        const double v = values[i];
+        if (!flag[i] || !std::isfinite(v)) continue;
+        double* at = std::lower_bound(out, out + held, v);
+        if (at < out + held ? *at == v : held == limit) continue;
+        if (held < limit) ++held;
+        std::copy_backward(at, out + held - 1, out + held);
+        *at = v;
+    }
+    *count = held;
+    return OK;
+}
+
+// A mask's columns side by side (put 0), or such columns back on their cells (put 1).
+EXPORT int32_t gpuwm_flagged_columns(char* field, size_t item, size_t levels, size_t columns, const uint8_t* flag, char* packed, u32 put, size_t workers) {
+    if ((item != 1 && item != 2 && item != 4 && item != 8) || put > 1 || !workers) return ERR_DIMENSION;
+    if (levels && columns && (!field || !flag)) return ERR_NULL;
+    std::vector<size_t> at;
+    for (size_t i = 0; i < columns; ++i) if (flag[i]) at.push_back(i);
+    if (levels && !at.empty() && !packed) return ERR_NULL;
+    run_ranges(levels, workers, [&](size_t b, size_t e) {
+        for (size_t k = b; k < e; ++k) for (size_t n = 0; n < at.size(); ++n) {
+            char *whole = field + (k * columns + at[n]) * item, *side = packed + (k * at.size() + n) * item;
+            std::memcpy(put ? whole : side, put ? side : whole, item);
+        }
+    });
+    return OK;
+}
+
+// a + b or a - b, of two fields or (without `b`) a field and a number.
+template <class T> static int32_t sum_of(const T* a, const T* b, T number, u32 less, size_t length, T* out, size_t workers) {
+    if (less > 1 || !workers) return ERR_DIMENSION;
+    if (length && (!a || !out)) return ERR_NULL;
+    run_ranges(length, workers, [&](size_t from, size_t to) {
+        if (b && less) for (size_t i = from; i < to; ++i) out[i] = a[i] - b[i];
+        else if (b) for (size_t i = from; i < to; ++i) out[i] = a[i] + b[i];
+        else if (less) for (size_t i = from; i < to; ++i) out[i] = a[i] - number;
+        else for (size_t i = from; i < to; ++i) out[i] = a[i] + number;
+    });
+    return OK;
+}
+EXPORT int32_t gpuwm_sum_f32(const float* a, const float* b, float number, u32 less, size_t length, float* out, size_t workers) {
+    return sum_of(a, b, number, less, length, out, workers);
+}
+EXPORT int32_t gpuwm_sum_f64(const double* a, const double* b, double number, u32 less, size_t length, double* out, size_t workers) {
+    return sum_of(a, b, number, less, length, out, workers);
+}

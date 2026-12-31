@@ -3,6 +3,8 @@ import multiprocessing as mp
 import threading
 import queue
 import os
+import re
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
@@ -173,6 +175,15 @@ class Stats:
 
     def gpu(self):
         import subprocess
+        if sys.platform == 'darwin':        # what the whole Mac's GPU has in use (the browser's too), of the memory it shares with the processor
+            try:
+                text = subprocess.check_output(['/usr/sbin/ioreg','-r','-d','1','-c','IOAccelerator'],timeout=3,stderr=subprocess.DEVNULL)
+                used = max(map(int,re.findall(rb'"In use system memory"=(\d+)',text)))
+                total = os.sysconf('SC_PHYS_PAGES')*os.sysconf('SC_PAGE_SIZE')
+                self.vram = f'{used/2**30:.1f}/{total/2**30:.0f} GiB'
+            except Exception:
+                self.vram = 'n/a'
+            return
         try:
             data = subprocess.check_output(['nvidia-smi','--query-gpu=memory.used,memory.total',
                 '--format=csv,noheader,nounits'],timeout=3,stderr=subprocess.DEVNULL,

@@ -533,9 +533,9 @@ class Handler(BaseHTTPRequestHandler):
                 from .sim import DEFAULT_SETTINGS
                 defaults = DEFAULT_SETTINGS
                 if backend.is_cpu():                # 15-40x slower than an NVIDIA card: start at 3 km, and on the
-                    defaults = {**DEFAULT_SETTINGS, "grid": "3km",          # built-in core (suites untested there)
+                    defaults = {**DEFAULT_SETTINGS, "grid": "3km",          # built-in core (on Windows and Linux suites are untested there)
                                 "physics": {**DEFAULT_SETTINGS["physics"], "suite": ""}}
-                elif backend.on_metal():            # (the suites are untested there too)
+                elif backend.on_metal():            # (a suite costs speed: it is the player's choice)
                     defaults = {**DEFAULT_SETTINGS, "physics": {**DEFAULT_SETTINGS["physics"], "suite": ""}}
                 mp_menu, mp_old = microphysics_menu(sys.platform == "darwin")
                 return self._json({"settings": defaults, "cell_bytes": CELL_BYTES,
@@ -1814,7 +1814,11 @@ class Handler(BaseHTTPRequestHandler):
                         p = PROJECT / p
                     if not LIBRARY.allowed(p) or not p.is_file():
                         return self._error(404, "sounding not found")
-                return self._json(_sounding_payload(load_sounding(spec), south=bool(body.get("south"))))
+                out = _sounding_payload(load_sounding(spec), south=bool(body.get("south")))
+                text = p.read_text(errors="replace") if spec.get("file") else spec.get("text")
+                if text and (why := snd.misread(text)):
+                    out["warning"] = why
+                return self._json(out)
             if path == "/api/sounding/parse":
                 s = snd.parse_any(body.get("text", ""), body.get("title"))
                 return self._json(_sounding_payload(s))
@@ -2035,8 +2039,9 @@ def _gpu_notice() -> dict:
         return {}
     if _time.time() - float(d.get("time", 0)) > 900:
         return {}
+    now = " The model runs on the processor until the next start." if os.environ.get("ARHTMODELVIEWER_GPU_FAILED") == "1" else ""
     return {"notice": f"The viewer restarted after a GPU error ({d.get('error', '')}); "
-                      f"run {d.get('run_id', '')} stopped at +{float(d.get('model_t', 0)) / 60:.0f} min."}
+                      f"run {d.get('run_id', '')} stopped at +{float(d.get('model_t', 0)) / 60:.0f} min." + now}
 
 
 def _parent_alive(pid: int) -> bool:

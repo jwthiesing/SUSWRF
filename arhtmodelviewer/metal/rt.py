@@ -134,11 +134,17 @@ if any(address(x) != _slow_address(x) for x in (np.zeros(3), np.zeros((4, 5), np
     address = _slow_address                               # noqa: F811 - another layout than CPython's and NumPy's usual one
 
 
+#: the last such error, whichever thread it was raised on: the run ends on it too (sim.py)
+GAVE_UP = None
+
+
 def check():
     """Raise what went wrong on the GPU since the last look: its results cannot be trusted."""
+    global GAVE_UP
     buf = ctypes.create_string_buffer(1000)
     if lib().mr_gpu_error(buf, 1000):
-        raise MetalError("the GPU gave up on a batch of kernels: " + buf.value.decode(errors="replace"))
+        GAVE_UP = "the GPU gave up on a batch of kernels: " + buf.value.decode(errors="replace")
+        raise MetalError(GAVE_UP)
 
 
 #: where the CPU waited, by the caller outside this package (ARHTMODELVIEWER_METAL_WAITS=1): each costs a round trip

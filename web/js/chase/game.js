@@ -2315,7 +2315,7 @@ const Chase = (() => {
     if (Net.local && st.vis.perfLine !== 'off' && policy()) {
       const b = policy(), t = st.skyTiming, gpu = Render.gpuMs();
       lines.push(`Local L${b.level} | ${b.gap/1000}s sky | ${st.run?.nests?.length || 0} nests${st.run?.tornado ? ' + zoom' : ''}` +
-        (st.run?.chase_vram && st.run.chase_vram !== 'n/a' ? ` | VRAM ${st.run.chase_vram}` : '') +
+        (st.run?.chase_vram && st.run.chase_vram !== 'n/a' ? ` | ${ON_MAC ? 'GPU memory' : 'VRAM'} ${st.run.chase_vram}` : '') +
         (gpu ? ` | GPU ${gpu.toFixed(1)} ms` : '') + (t ? ` | wait ${t.wait} / lock ${t.lock} / sample ${t.sample} ms` : ''));
     }
     const osmBusy = (Roads.state.pending && Roads.state.osmBusy) || (Scenery.state.bPending && Scenery.state.bOsmBusy);

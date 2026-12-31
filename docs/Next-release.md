@@ -5,15 +5,15 @@
 ### Macs (experimental)
 
 - SUS-WRF runs on Macs with Apple Silicon (M1 or newer). `Atmos-WRF-Mac.command` is a new launcher that sets it up, starts it and installs new releases. You need Python 3.13 and Apple's Command Line Tools first: see the README.
-- The model runs on the processor. `bash Atmos-WRF-Mac.command --gpu` runs it on the Mac's GPU instead. That is new and still being tested.
+- The model runs on the Mac's GPU. The first start checks the GPU's results against the processor's. If the GPU fails, the model runs on the processor instead, which is slower. `--cpu` always uses the processor.
 - Chase mode draws at 1080p on a Mac and drops to 720p if the Mac can't keep up. You can also pick 1440p, 1080p or 720p in **Menu > Display > Resolution**.
 - The Mac setup has the HRRR decoder, and chase mode's internet link downloads Cloudflare's `cloudflared` when it is first switched on.
-- The physics suites are not available on a Mac yet. Runs use the built-in core.
+- All physics suites but TEMPO's work on Macs. New runs use the built-in core unless you pick one. The first start downloads the CAM radiation tables that one of them needs (20 MB).
 - Thompson microphysics works on Macs. The first start makes its lookup tables, which takes about half a minute and 380 MB.
 - Jensen ISHMAEL works on Macs too. The first start downloads its tables (76 MB) from WRF's repository on GitHub.
 - Thompson Hail/Graupel/Aerosol works on Macs. The first run that uses it makes its tables, which takes about a minute and 675 MB.
 - P3 works on Macs. TEMPO can't start on one, so the microphysics menu leaves it out there. A setup from another computer that uses it runs Milbrandt-Yau instead.
-- WSM7 (only in old saved setups) can't run on a Mac's GPU: with `--gpu` the processor runs its main part.
+- WSM7 (only in old saved setups) can't run on a Mac's GPU: the processor runs its main part.
 
 ### Chase graphics
 
@@ -27,10 +27,13 @@
 ### Microphysics, on every system
 
 - The microphysics menu uses the names in the WRF Users' Guide.
-- Thompson Hail/Graupel/Aerosol now starts with its aerosols. Before, it ran without them, with far too few cloud drops.
 - Thompson Aerosol-aware (the default) and Thompson Hail/Graupel/Aerosol can start from WRF's monthly aerosols for the run's place and date, so storms form in cleaner or dirtier air as they would there. On a Mac the first start downloads the file (155 MB). Elsewhere a run uses it if it is in `runtime/home/.gpuwm/wif`, and otherwise takes the same made-up profile as before.
 - Air that blows in through a domain's edges now carries aerosols. Before, it carried none, and a long run slowly lost them. NSSL's and WDM6's cloud nuclei no longer fade at the edges either.
 - Storm and tornado zooms now pass on everything NSSL, P3, Jensen ISHMAEL and Thompson Hail/Graupel/Aerosol keep about their particles: numbers, volumes and shapes. Before, only part of it was passed on, and rain, graupel or hail in a zoom could get an impossible size or density.
+
+### Soundings
+
+- Loading a table with other columns than the viewer reads, such as SounderPy's CSV, now shows a warning. Its winds were wrong without a message. SounderPy's SHARPpy and CM1 files load correctly.
 
 ### Known limits
 

@@ -1,11 +1,13 @@
 #!/bin/bash
-# Atmos-WRF on a Mac with Apple Silicon (M1 or newer).  The model runs on the processor, or with --gpu on the Mac's GPU.
+# Atmos-WRF on a Mac with Apple Silicon (M1 or newer).  The model runs on the Mac's GPU, or on the
+# processor if the GPU cannot run it.
 # Double-click it in Finder, or in a terminal:
 #
 #   bash Atmos-WRF-Mac.command [options] [port]
 #
 #   --chase       open chase mode instead of the viewer
-#   --gpu         run the model on the Mac's GPU (new, being tested)
+#   --cpu         run the model on the processor (slower)
+#   --gpu         check a GPU again that did not pass before
 #   --lan         let other computers on the network poll the radars
 #   --no-browser  do not open the browser
 #   --setup       set up and test, but do not start
@@ -32,11 +34,12 @@ finish() {  # on every exit: a command that failed gets a message too, not only 
 trap finish EXIT
 stop() { STOPPED=1; printf '\nStopped: %s\n' "$1" >&2; shift; [ $# -eq 0 ] || printf '%s\n' "$@" >&2; exit 1; }
 
-ARGS=("$@") PORT=8830 PAGE=/ BROWSER=1 SETUP_ONLY="" SERVE=() BACKEND=cpu
+ARGS=("$@") PORT=8830 PAGE=/ BROWSER=1 SETUP_ONLY="" SERVE=() BACKEND=metal CHECK=(--if-due --quiet)
 while [ $# -gt 0 ]; do
   case "$1" in
     --chase)      PAGE=/chase ;;
-    --gpu)        BACKEND=metal ;;
+    --cpu)        BACKEND=cpu ;;
+    --gpu)        BACKEND=metal; CHECK+=(--again) ;;
     --lan)        SERVE+=(--lan) ;;
     --no-browser) BROWSER="" ;;
     --setup)      SETUP_ONLY=1 ;;
@@ -146,6 +149,11 @@ if [ ! -f "$RT/tables/ishmael/ishmael-qi-qr.bin" ]; then
   step "Jensen-ISHMAEL microphysics tables (downloaded once, 76 MB)"
   "$PY" -m arhtmodelviewer.wrf_tables_mac || say "Atmos-WRF works without them, and the next start tries again."
 fi
+if [ ! -f "$RT/home/.gpuwm/tables/cam3/.complete" ]; then
+  step "CAM radiation tables, for one of the physics suites (downloaded once, 20 MB)"
+  if "$PY" -m arhtmodelviewer.cam3_mac; then touch "$RT/home/.gpuwm/tables/cam3/.complete"
+  else say "Atmos-WRF works without them, and the next start tries again."; fi
+fi
 if [ ! -f "$RT/home/.gpuwm/wif/QNWFA_QNIFA_SIGMA_MONTHLY.dat" ]; then
   step "WRF's monthly aerosols for Thompson microphysics (downloaded once, 155 MB)"
   "$PY" -m arhtmodelviewer.aerosols || say "Atmos-WRF works without them, and the next start tries again."
@@ -153,19 +161,23 @@ fi
 exec 9>&-
 
 if [ -n "$SETUP_ONLY" ]; then say ""; say "Setup finished. Start with Atmos-WRF-Mac.command."; exit 0; fi
-export ARHTMODELVIEWER_BACKEND="$BACKEND"
-if [ "$BACKEND" = metal ]; then step "Atmos-WRF on this Mac's GPU (new, being tested)"; else step "Atmos-WRF on this Mac's processor"; fi
-say "Open http://127.0.0.1:$PORT$PAGE in your browser if it does not open by itself."
-say "Keep this window open while you use the app. Close it to stop."
-if [ "$BACKEND" = metal ]; then            # (at the first start with --gpu, and after a macOS update; 0.2 s otherwise)
+if [ "$BACKEND" = metal ]; then            # (at the first start, and after an update of macOS or the model; 0.2 s otherwise)
+  step "Checking this Mac's GPU"
   say "Checking this Mac's GPU against its processor (a minute or two the first time)."
-  "$PY" -m arhtmodelviewer.metal.check --if-due --quiet && rc=0 || rc=$?
+  "$PY" -m arhtmodelviewer.metal.check "${CHECK[@]}" && rc=0 || rc=$?
   case $rc in
     0) ;;
-    1) say "Some of the model runs on the processor: this Mac's GPU gave wrong results there." ;;
-    *) say "The check of the GPU's results did not finish. Starting anyway." ;;
+    10) say "Some of the model runs on the processor: this Mac's GPU gave wrong results there." ;;
+    130) exit 130 ;;                        # (Ctrl+C)
+    *) BACKEND=cpu
+       say "The model cannot use this Mac's GPU (see above), so it runs on the processor, which is slower." \
+         "To check the GPU again:   bash Atmos-WRF-Mac.command --gpu" ;;
   esac
 fi
+export ARHTMODELVIEWER_BACKEND="$BACKEND"
+if [ "$BACKEND" = metal ]; then step "Atmos-WRF on this Mac's GPU"; else step "Atmos-WRF on this Mac's processor"; fi
+say "Open http://127.0.0.1:$PORT$PAGE in your browser if it does not open by itself."
+say "Keep this window open while you use the app. Close it to stop."
 if [ -n "$BROWSER" ]; then
   # From here and not from the server, which gives itself another home folder: a browser started with that one
   # would not find your keychain.

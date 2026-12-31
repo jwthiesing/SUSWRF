@@ -587,6 +587,40 @@ def parse_any(text: str, title: str | None = None) -> Sounding:
     return parse_sharppy(text, title)
 
 
+def misread(text: str) -> str | None:
+    """Why a text that parse_sharppy takes (rows of pres, hght, temp, dwpt, wdir, wspd) seems to hold something else, in words
+    for the page, or None.  Such rows need no header, so a file with other columns loads without an error."""
+    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    if not lines or text.lstrip().startswith("{") or "%RAW%" not in text and (
+            "PRES" in text and "HGHT" in text and "DWPT" in text or len(lines[0].split()) == 3):
+        return None                                     # (parse_any's other formats, which name their columns or have fixed ones)
+    want = list(JSON_COLUMNS)
+    known = {n: k for k, names in JSON_COLUMNS.items() for n in names} | {"u": "u", "v": "v"}
+    said = "This sounding was read as pressure, height, temperature, dewpoint, wind direction and wind speed, but "
+    winds, bad = [], None
+    for ln in lines:
+        parts = [s.strip().strip('"') for s in ln.replace("\t", ",").split(",")]
+        if len(parts) < 6:
+            parts = ln.split()
+        if len(parts) < 6:
+            continue
+        try:
+            winds.append([float(x) for x in parts[4:6]])
+            continue
+        except ValueError:
+            pass
+        names = [known.get(re.sub(r"[^a-z_].*", "", s.lower())) for s in parts[:6]]
+        if not winds and bad is None and all(names) and names != want:
+            bad = names
+    if bad and bad[4:] == ["u", "v"]:
+        return said + "its columns say the wind is in u and v components. Its winds are wrong here. Use another format, such as SHARPpy."
+    if bad:
+        return said + "its columns are in another order. Its values are wrong here. Use another format, such as SHARPpy."
+    if any(-99 < d < 0 or d > 360 and d < 999 or -99 < s < 0 for d, s in winds):      # (-999, -9999, 999: missing)
+        return said + "some of its wind directions or speeds are impossible. Its winds may be wrong."
+    return None
+
+
 # ------------------------------------------------------------- analytic
 def weisman_klemp(theta_sfc=300.0, qv0=14.0, theta_tr=343.0, z_tr=12000.0, t_tr=213.0,
                   shear_ms=35.0, shear_depth=6000.0, hodograph="quarter", psfc=1.0e5,

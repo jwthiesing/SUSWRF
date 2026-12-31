@@ -51,3 +51,8 @@ def ctxGetCurrent() -> int:
 
 def deviceGetAttribute(attrib: int, device: int = 0) -> int:
     return 0
+
+
+def occupancyMaxActiveBlocksPerMultiprocessor(func: int, blockSize: int, dynamicSMemSize: int = 0) -> int:
+    """A processor thread runs one block at a time (callers size their scratch by it; no result depends on it)."""
+    return 1

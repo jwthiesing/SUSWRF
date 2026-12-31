@@ -92,7 +92,7 @@ async function boot() {
     const sub = document.querySelector('.brand .sub');
     sub.textContent = d.cpu ? 'ArWen WRF core · CPU' : 'ArWen WRF core · GPU';
     sub.classList.toggle('cpu', !!d.cpu);
-    sub.title = d.backend + (d.cpu ? ': no NVIDIA card, so the model runs on the processor (much slower: use 2-3 km grids)' : '');
+    sub.title = d.backend + (!d.cpu ? '' : /^CPU \(Apple/.test(d.backend) ? ': the model runs on the processor (slower than on the GPU)' : ': no NVIDIA card, so the model runs on the processor (much slower: use 2-3 km grids)');
   }
   showPollLinks(d.poll);
   S.setup = JSON.parse(JSON.stringify(d.settings));
@@ -846,6 +846,9 @@ async function loadSounding(spec, onError) {
     S.snd = d;
     S.setup.sounding = spec;
     showSounding();
+    const from = spec.file || spec.text;
+    if (d.warning && S.sndWarned !== from) notify(d.warning);       // (once, not again at each change of its settings)
+    S.sndWarned = d.warning ? from : null;
     return true;
   } catch (e) { if (onError) onError(e); else notify('Sounding: ' + e.message); return false; }
 }

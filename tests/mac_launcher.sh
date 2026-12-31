@@ -26,8 +26,10 @@ mac() {     # a new simulated Mac with the Command Line Tools and Python 3.13, a
     *"pip install"*) [ ! -f "$T/pipfails" ] && : > "$T/packages";;
     *maketables*) [ ! -f "$T/tablesfail" ] && mkdir -p runtime/tables/thompson;;
     *wrf_tables_mac*) mkdir -p runtime/tables/ishmael && : > runtime/tables/ishmael/ishmael-qi-qr.bin;;
+    *cam3_mac*) mkdir -p runtime/home/.gpuwm/tables/cam3;;
     *aerosols*) mkdir -p runtime/home/.gpuwm/wif && : > runtime/home/.gpuwm/wif/QNWFA_QNIFA_SIGMA_MONTHLY.dat;;
     *selftest*) [ ! -f "$T/testfails" ];;
+    *metal.check*) echo "  check env: $ARHTMODELVIEWER_BACKEND" >> "$T/log"; exit "$(cat "$T/gpu" 2>/dev/null || echo 0)";;
     *serve*) echo "  env: $ARHTMODELVIEWER_BACKEND" >> "$T/log"; /bin/sleep 0.3;;
   esac'
   local p; for p in python3 python3.12 python3.14; do stub "bin/$p" 'exit 1'; done
@@ -51,13 +53,18 @@ ok "makes the environment" did "python3.13 -m venv $(cd "$T/app" && pwd -P)/runt
 ok "installs the processor version's packages" did "pip install -c constraints.txt certifi $(tr -d '\r' < "$REPO/requirements-cpu.txt" | grep '^gpuwm==') $(tr -d '\r' < "$REPO/requirements-cpu.txt" | grep '^eccodes==') $(tr -d '\r' < "$REPO/requirements-cpu.txt" | grep '^netCDF4==')"
 ok "without the compiler" not did "ziglang"; ok "with the HRRR decoder" did "eccodes"
 ok "tests the processor version" did "arhtmodelviewer.cpu.selftest"
-ok "makes the Thompson tables" did "arhtmodelviewer.maketables"; ok "fetches ISHMAEL's" did "arhtmodelviewer.wrf_tables_mac"; ok "and the aerosols" did "arhtmodelviewer.aerosols"
-ok "starts the viewer on the processor" did "serve 8830 --no-browser --backend cpu"; ok "for child processes too" did "env: cpu"
+ok "makes the Thompson tables" did "arhtmodelviewer.maketables"; ok "fetches ISHMAEL's" did "arhtmodelviewer.wrf_tables_mac"; ok "and the aerosols" did "arhtmodelviewer.aerosols"; ok "and the CAM tables" did "arhtmodelviewer.cam3_mac"
+ok "checks the GPU" did "metal.check --if-due --quiet"
+ok "starts the viewer on the GPU" did "serve 8830 --no-browser --backend metal"; ok "for child processes too" did "  env: metal"
 ok "opens the browser" did "open http://127.0.0.1:8830/"
 run 8841 --lan --chase
 ok "second start installs nothing" not did "pip install"; ok "nor makes the tables again" not did "maketables"; ok "nor fetches ISHMAEL's" not did "wrf_tables_mac"; ok "nor the aerosols" not did "arhtmodelviewer.aerosols"; ok "and does not test again" not did "selftest"
-ok "passes the port and --lan on" did "serve 8841 --no-browser --backend cpu --lan"; ok "opens chase mode" did "open http://127.0.0.1:8841/chase"
-t "--gpu"; mac; run --gpu; ok "runs the model on the GPU" did "serve 8830 --no-browser --backend metal"; ok "for child processes too" did "env: metal"
+ok "passes the port and --lan on" did "serve 8841 --no-browser --backend metal --lan"; ok "opens chase mode" did "open http://127.0.0.1:8841/chase"
+t "--cpu"; mac; run --cpu; ok "runs the model on the processor" did "serve 8830 --no-browser --backend cpu"; ok "for child processes too" did "  env: cpu"; ok "checks no GPU" not did "metal.check"
+t "a GPU that fails"; for c in 1 2 134 139; do mac; echo $c > "$T/gpu"; run; ok "($c) runs on the processor" did "serve 8830 --no-browser --backend cpu"; ok "($c) for child processes too" did "  env: cpu"; ok "($c) says so" says "runs on the processor"; done
+rm "$T/gpu"; run --gpu; ok "--gpu checks it again" did "metal.check --if-due --quiet --again"; ok "and uses it" did "--backend metal"
+t "a kernel that is wrong"; mac; echo 10 > "$T/gpu"; run; ok "stays on the GPU" did "--backend metal"; ok "says so" says "Some of the model runs on the processor"
+t "options"; mac
 run --no-browser; ok "--no-browser opens none" not did "open "; ok "but starts" did "serve"
 run --setup; ok "--setup does not start" not did "serve"; ok "and says it is done" says "Setup finished"
 rm "$T/packages"; run; ok "changed packages are installed" did "pip install"; ok "in the same environment" not did "-m venv"
@@ -83,7 +90,7 @@ t "Homebrew's Python, not in PATH"; mac; rm "$T/bin/python3.13"; python sys/opt/
 t "spaces in the folder"; mac; mv "$T/app" "$T/my app"; APP="my app"; run; APP=app; ok "starts" did "serve"
 
 t "a newer version"; mac; echo 10 > "$T/update"; run 8841 --lan
-ok "starts again on it" test "$(grep -c update.py "$T/log")" -eq 2; ok "with the same options" did "serve 8841 --no-browser --backend cpu --lan"
+ok "starts again on it" test "$(grep -c update.py "$T/log")" -eq 2; ok "with the same options" did "serve 8841 --no-browser --backend metal --lan"
 ok "asks about the port in use" did "update.py --port 8841"
 t "half updated"; mac; echo 20 > "$T/update"; run; ok "stops" code 1; ok "does not start" not did "serve"
 t "the updater is killed halfway"; mac; echo 137 > "$T/update"; mkdir "$T/app/.update"; : > "$T/app/.update/journal.txt"; run

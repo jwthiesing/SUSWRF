@@ -60,6 +60,8 @@ def main() -> int:
     ap.add_argument("--every", type=float, default=5.0)
     ap.add_argument("--out", default="")
     ap.add_argument("--nest", action="store_true", help="a 3:1 nest, 12 km a side, on the storm")
+    ap.add_argument("--zoom", type=float, default=0, help="a tornado zoom (High, about 110 m) on the storm from this minute on")
+    ap.add_argument("--landuse", type=int, default=0, help="the ground's MODIS class (13: a city; the app itself always has grass)")
     ap.add_argument("--settings", default="{}", help="JSON over the run's settings, a group at a time")
     ap.add_argument("--kernels", action="store_true", help="list the slowest kernels (they are then waited for one by one)")
     ap.add_argument("--compare", nargs=2, metavar=("A", "B"))
@@ -80,6 +82,9 @@ def main() -> int:
         settings["refine"] = {"ratio": 3, "size_km": 12, "max": 1}
     for k, v in json.loads(o.settings).items():
         settings[k] = {**settings.get(k, {}), **v} if isinstance(v, dict) else v
+    if o.landuse:
+        import functools
+        sim.PhysicsOptions = functools.partial(sim.PhysicsOptions, landuse=o.landuse)
     run = sim.Simulation(settings)
     out = Path(o.out or tempfile.mkdtemp(prefix="suite-storm-"))
     out.mkdir(parents=True, exist_ok=True)
@@ -137,6 +142,12 @@ def main() -> int:
         n += 1
         if o.nest and n == 2 and not eng.nest_patches():
             print(f"nest asked for: {eng.add_nest(0.0, 0.0)}", flush=True)
+        if o.zoom and not eng.zooms and eng.t >= o.zoom * 60:
+            w = np.asarray(cp.asnumpy(eng.patches[0].state.w))[int(np.abs(z - 3000.0).argmin())]
+            j, i = np.unravel_index(int(w.argmax()), w.shape)
+            r, dx = eng.patches[0].rect, eng.env.grid.dx
+            eng.tornado_box((r.i0 + i + 0.5) * dx, (r.j0 + j + 0.5) * dx, 8.0, "high")
+            print(f"zoom at {eng.t / 60:.1f} min: " + ", ".join(f"{lvl.env.grid.dx:.0f} m" for lvl in eng.zooms[0].chain), flush=True)
         if o.steps:
             print(f"step {n}: {took[-1]:.3f} s", flush=True)
         if eng.t >= due or (o.steps and n == o.steps):

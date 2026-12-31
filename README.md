@@ -40,27 +40,25 @@ The first start compiles shaders, so **Drive** stays grey for about 20 seconds o
 
 ### On a Mac
 
-It runs on Macs with Apple Silicon (M1 or newer), with the model on the processor. You need 16 GB of memory, internet for setup, and two things that setup does not install for you:
+It runs on Macs with Apple Silicon (M1 or newer), with the model on the Mac's GPU. You need 16 GB of memory, internet for setup, and two things that setup does not install for you:
 
 - **Python 3.13** from [python.org](https://www.python.org/downloads/macos/). 3.12 and 3.14 are accepted too.
 - **Apple's Command Line Tools.** Open Terminal and run `xcode-select --install`.
 
 1. Download **Source code (zip)** as above and double-click it to extract it.
-2. Double-click **`Atmos-WRF-Mac.command`** in the extracted folder. The first start downloads what it needs, then the viewer opens in your browser.
+2. Double-click **`Atmos-WRF-Mac.command`** in the extracted folder. The first start downloads what it needs and checks your Mac's GPU, which takes a minute or two. Then the viewer opens in your browser.
 3. Keep the Terminal window open while you use the app. Close it to stop.
 
 If macOS won't open the file, that is because it came from the internet. If you trust this download, open **System Settings > Privacy & Security** and click **Open Anyway**.
 
 You can also start it from Terminal in that folder with `bash Atmos-WRF-Mac.command`. Add `--chase` to open straight into chase mode, or `--help` for the other options.
 
-`bash Atmos-WRF-Mac.command --gpu` runs the model on the Mac's GPU instead. This is new and still being tested.
+If the GPU doesn't pass the check, or stops during a run, the model moves to the processor by itself. That is slower, and a run that was going has to be started again. The next start tries the GPU again. If the check itself failed twice, `--gpu` makes it run once more. `--cpu` always uses the processor.
 
 What works: the viewer, storms from soundings (with fronts, terrain, fire and hurricanes), ERA5 files and HRRR weather, and chase mode, with its internet link for friends. What doesn't yet:
 
-- The model runs on the processor unless you start it with `--gpu`. Chase mode's graphics always use the GPU.
-- Physics suites aren't used. A run takes the built-in core instead.
-- TEMPO microphysics can't start on a Mac. The menu leaves it out, and a setup from another computer that uses it runs Milbrandt-Yau instead.
-- WSM7 (only in old saved setups) can't run on a Mac's GPU. With `--gpu` the processor runs its main part.
+- TEMPO microphysics and its physics suite can't start on a Mac. The menus leave them out, and a setup from another computer that uses it runs Milbrandt-Yau instead.
+- WSM7 (only in old saved setups) can't run on a Mac's GPU. The processor runs its main part. It also runs parts of some physics suites, such as the Noah and RUC soil.
 
 Setup puts everything in the folder's `runtime`, so a new copy in another folder downloads it again.
 

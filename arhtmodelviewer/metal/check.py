@@ -1,7 +1,8 @@
 """The accuracy check of this Mac's GPU: every kernel a storm uses, on the GPU and on the processor from the same inputs, field by field.
 
-    python -m arhtmodelviewer.metal.check             run it (about half a minute); exit code 0 passed, 1 a kernel is wrong, 2 it did not finish
+    python -m arhtmodelviewer.metal.check             run it (about half a minute); exit code 0 passed, 10 a kernel is wrong, 2 it did not finish
     python -m arhtmodelviewer.metal.check --if-due    only if it has not run for this macOS, GPU and version of the model
+    python -m arhtmodelviewer.metal.check --if-due --again    also if it stopped halfway twice
     python -m arhtmodelviewer.metal.check --show      the last result
 
 Apple's compiler comes with macOS and can change what a kernel gives, and the translation to Metal is ours.  A kernel that is wrong goes on a list
@@ -16,6 +17,7 @@ import hashlib
 import logging
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -249,25 +251,42 @@ def run(wanted=None, say=print, suites=()) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m arhtmodelviewer.metal.check", description=__doc__.split("\n\n")[0])
     ap.add_argument("--if-due", action="store_true", help="only when macOS, the GPU or the model's version changed since the last check")
+    ap.add_argument("--again", action="store_true", help="with --if-due: also when it did not finish the last two times")
     ap.add_argument("--show", action="store_true", help="print the last result")
     ap.add_argument("--quiet", action="store_true", help="no table of all kernels")
     ap.add_argument("--suite", action="append", default=[], metavar="ID", help="also a storm with this physics suite (its kernels are not checked otherwise)")
     ap.add_argument("--fault", action="append", default=[], metavar="KERNEL:FIELD:skip|scale", help="make a kernel wrong, to test the check (nothing is saved)")
     a = ap.parse_args(argv)
     from arhtmodelviewer import backend
-    from . import record
+    from . import available, record
+    if not available():
+        from . import WHY
+        print("This Mac's GPU cannot run the model" + (f": {WHY}" if WHY else ""))
+        return 2
     why = record.why_due()
+    halfway = why is None and record.load().get("partial")
+    if halfway and a.again:
+        why = "it did not finish before"
     if a.show or a.if_due and why is None:
         d = record.load() or record.newest()
         if a.show:
             print("no check has run yet" if d is None else (("" if a.quiet else table(d) + "\n\n") + summary(d) + (f"\nThe check is due: {why}" if why else "")))
+        if halfway and not a.show:
+            print("The check did not finish the last two times.")
+            return 2
         return 0
     if backend.NAME != "metal":                                              # (chosen while the package was imported: start again with it)
         if os.environ.get("ARHTMODELVIEWER_BACKEND") == "metal":
             print("the Metal backend is not active")
             return 2
         env = dict(os.environ, ARHTMODELVIEWER_BACKEND="metal")
-        os.execve(sys.executable, [sys.executable, "-m", "arhtmodelviewer.metal.check", *(sys.argv[1:] if argv is None else argv)], env)
+        code = subprocess.run([sys.executable, "-m", "arhtmodelviewer.metal.check", *(sys.argv[1:] if argv is None else argv)], env=env).returncode
+        if code < 0:                                                        # (the GPU took the whole process down)
+            print(f"\nThe check was ended by signal {-code}.")
+            if not a.fault:
+                record.stopped()
+            return 2
+        return code
     if a.suite:                                                             # (and the check of a storm without one stays the one on record)
         os.environ["ARHTMODELVIEWER_TEST_SUITES"] = "1"                     # (sim._suite refuses them on a Mac otherwise)
     wanted = {}
@@ -291,7 +310,7 @@ def main(argv=None) -> int:
         record.save(d)
         d = record.load()
     print(("" if a.quiet else "\n" + table(d) + "\n") + "\n" + summary(d))
-    return 1 if d["failed"] else 0
+    return 10 if d["failed"] else 0
 
 
 if __name__ == "__main__":

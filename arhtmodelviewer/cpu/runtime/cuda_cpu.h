@@ -60,6 +60,7 @@ static inline __cc_fpstate __cc_ftz(bool on) {
 #define __global__
 #define __device__
 #define __host__
+#define __location__(a)
 #define __noinline__ __attribute__((noinline))
 #define __forceinline__ inline __attribute__((always_inline))
 #define __restrict__ __restrict

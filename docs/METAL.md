@@ -1,6 +1,10 @@
 # The model on a Mac's GPU (`arhtmodelviewer/metal/`)
 
-Opt-in and new: `bash Atmos-WRF-Mac.command --gpu`, or `python -m arhtmodelviewer serve --backend metal`. The processor stays the default.
+The default of `Atmos-WRF-Mac.command` (`--cpu` for the processor); by hand, `python -m arhtmodelviewer serve --backend metal`. `auto` never picks it.
+
+**When the GPU fails**: the launcher starts on the processor if the check (below) ends with anything but 0 or 10: no usable GPU, an error, a crash. After two unfinished
+checks it stays there until macOS, the GPU or the model changes, or `--gpu` asks again. In a run, a `MetalError` on any thread ends the run, and a crash of the server
+process ends that; `__main__.supervise` then starts the server again with `ARHTMODELVIEWER_BACKEND=cpu`, until the next start. `ARHTMODELVIEWER_DEBUG_GPU_FAULT_AT=30` tries it.
 
 The same outward surface as `arhtmodelviewer/cpu/`: a `cupy` / `cupyx` / `cupy_backends` stand-in (`shim/`), arrays that are NumPy arrays
 (`arrays.py`) and CuPy's kernel API (`kernels.py`). Different: the arrays' memory is in shared `MTLBuffer`s, and a kernel launch is GPU work that
@@ -91,8 +95,8 @@ runs the CPU backend's build over the same memory. `kernels.report()` says which
 each field's errors.
 
 ## The accuracy check
-    python -m arhtmodelviewer.metal.check              exit code 0 passed, 1 a kernel is wrong, 2 it did not finish
-      --if-due (0.2 s when it is not)   --show   --quiet   --suite ID   --fault KERNEL:FIELD:skip|scale
+    python -m arhtmodelviewer.metal.check              exit code 0 passed, 10 a kernel is wrong, 2 it did not finish
+      --if-due (0.2 s when it is not)   --again (with it: also after two unfinished ones)   --show   --quiet   --suite ID   --fault KERNEL:FIELD:skip|scale
 
 Why: Apple's compiler comes with macOS, and it (or our translation) can give wrong results without a word, as it did for Noah (next section).
 
@@ -197,7 +201,7 @@ These ask for "not the CPU stand-in" (`__cpu_backend__` / `is_cpu()`) or `on_nvi
 | `volume.py` `_metal` (`metal_interp.py`) | the 3-D cloud's resampling as GPU kernels, SciPy's binary32 result from pairs of binary32 numbers | **on** (Metal only) |
 | `arwencache.fresh` (`on_nvidia`) | answers kept between steps, no GPU code | tried: no change without a physics suite (1.70 s a zoom step either way) |
 | `engine.py` free-memory budget | reads the pool's used bytes | `used_bytes()` is real here |
-| `sim.py` `_suite` | suites refused | stays until each suite has run whole steps |
+| `sim.py` `_suite` | suites refused | **on**: all but TEMPO's |
 | `server.py`, start resolution for a slow machine | 3 km default | a choice for the owner, after timing the app |
 
 ArWen's CUDA graphs and joined launches stay off (the stand-in refuses capture; one queue with batches does the same job).

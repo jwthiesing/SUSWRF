@@ -828,6 +828,49 @@ extern "C" __global__ void shared_halves(float* a, float* b, int n) {
         self._parts("other_names", y, np.int64(2 ** 40 + 5), np.int64(2 ** 40), i4(N))
         np.testing.assert_array_equal(y.get(), np.arange(N) + 5)
 
+    def test_comparisons_in_ptx(self):
+        """MYNN's and Noah-MP's a > b and its like, in both spellings ArWen has"""
+        rng = np.random.default_rng(6)
+        a, b = rng.integers(-2, 3, N).astype(f4), rng.integers(-2, 3, N).astype(f4)
+        a[:4], b[2:6] = np.nan, np.nan
+        one = lambda op, reg, cut: ('asm("{ .reg .pred %s; setp.%s.f32 %s, %%1, %%2; selp.u32 %%0, 1, 0, %s%s; }" : "=r"(p) : "f"(a), "f"(b));'
+                                    % (reg, op, reg, '"\n        "' if cut else "", reg))
+        ops = dict(eq=np.equal, ne=np.not_equal, lt=np.less, le=np.less_equal, gt=np.greater, ge=np.greater_equal)
+        code = "".join("__device__ unsigned int is_%s(float a, float b) { unsigned int p; %s return p; }\n" % (o, one(o, "%%q" if k % 2 else "p", k % 2))
+                       for k, o in enumerate(ops))
+        code += 'extern "C" __global__ void all(const float* a, const float* b, unsigned int* y, int n) { int i = threadIdx.x + blockIdx.x * blockDim.x; if (i < n) y[i] = '
+        code += " | ".join(f"(is_{o}(a[i], b[i]) << {k})" for k, o in enumerate(ops)) + "; }"
+        y = cp.zeros(N, "u4")
+        f = cp.RawModule(code=code).get_function("all")
+        f(((N + 63) // 64,), (64,), (cp.asarray(a), cp.asarray(b), y, i4(N)))
+        self.assertIsNone(f._cpu)
+        want = sum(op(a, b).astype("u4") << k for k, op in enumerate(ops.values()))
+        want[np.isnan(a) | np.isnan(b)] = 0                          # (PTX's ne too, unlike C's !=)
+        np.testing.assert_array_equal(y.get(), want)
+
+    def test_tables_their_owner_fills(self):
+        """Noah-MP's constants: the kernels that read them are the processor's, never the GPU's with zeros in them"""
+        m = cp.RawModule(code='__constant__ float t[4];\nextern "C" __global__ void read(float* y) { y[threadIdx.x] = t[threadIdx.x]; }')
+        t = cp.ndarray((4,), dtype=f4, memptr=m.get_global("t"))
+        t[...] = cp.asarray(np.array([1, 2.5, -3, 4], f4))
+        y = cp.zeros(4, f4)
+        m.get_function("read")(1, 4, (y,))
+        np.testing.assert_array_equal(y.get(), [1, 2.5, -3, 4])
+
+    def test_kernels_for_a_number_of_fields(self):
+        names = ("sum<1>", "sum<3>")
+        m = cp.RawModule(code="template<int N>\n__global__ void sum(const float* x, float* y) { float s = 0; for (int k = 0; k < N; ++k) { s += x[k]; } y[0] = s * N; }",
+                         name_expressions=names)
+        x, y = cp.arange(1, 5, dtype=f4), cp.zeros(2, f4)
+        for k, n in enumerate(names):
+            m.get_function(n)(1, 1, (x, y[k:]))
+        np.testing.assert_array_equal(y.get(), [1, 18])
+
+    def test_reductions(self):
+        x = cp.asarray(np.array([[1, np.nan, 3], [0, 5, 6]], f4))
+        wrong = cp.ReductionKernel("T x", "int32 y", "isfinite(x) ? 0 : 1", "a | b", "y = a", "0", "wrong")
+        self.assertEqual((int(wrong(x)), int(wrong(x[1])), wrong(x, axis=1).get().tolist()), (1, 0, [1, 0]))
+
     def test_one_less_exp_of_next_to_nothing(self):
         """what P3 evaporates its last rain by: a digit lost in exp here was all of the answer"""
         x = (10.0 ** np.random.default_rng(4).uniform(-8, -1.3, N)).astype(f4)

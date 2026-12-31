@@ -80,9 +80,9 @@ class RecordTables(unittest.TestCase):
 
 
 class Switch(unittest.TestCase):
-    """Off by default, whatever tables are there."""
+    """Which suites a machine runs."""
 
-    def ask(self, name, tables, env, platform="darwin", mp=28):
+    def ask(self, name, tables, env, platform="darwin", mp=28, suite=SUITE, cam=True):
         from arhtmodelviewer import backend, environment, sim
         from arhtmodelviewer.cpu import hostlib
         environment.physics_suites()                       # what it imports is imported under the machine's own platform
@@ -90,26 +90,51 @@ class Switch(unittest.TestCase):
         s.notes = []
         # whole_fields changes gpuwm for the rest of the process: here only whether it is asked for (OnAMac.test_entries runs it)
         with mock.patch.object(hostlib, "whole_fields") as self.whole, mock.patch.object(backend, "NAME", name), mock.patch.object(sim.Simulation, "_thompson_tables", staticmethod(lambda: tables)), \
+                mock.patch.object(sim.Simulation, "_cam_tables", staticmethod(lambda: cam)), \
                 mock.patch.object(sys, "platform", platform), mock.patch.dict(os.environ, {"ARHTMODELVIEWER_TEST_SUITES": env}):
-            return s._suite({"suite": SUITE}), s._microphysics({"mp_physics": mp}), " ".join(s.notes)
+            return s._suite({"suite": suite}), s._microphysics({"mp_physics": mp}), " ".join(s.notes)
 
-    def test_a_mac_keeps_its_core(self):
+    def test_a_mac_runs_it(self):
         for name in ("cpu", "metal"):
-            for tables in (False, True):
-                for env in ("", "0"):
-                    suite, mp, notes = self.ask(name, tables, env)
-                    self.assertEqual((suite, mp), (None, 28 if tables else 9))      # (Thompson where its tables are made)
-                    self.assertIn("not tested", notes)
-                    self.assertEqual("maketables" in notes, not tables)
-                    self.whole.assert_not_called()
+            for env in ("", "0", "1"):
+                self.assertEqual(self.ask(name, True, env), (SUITE, 28, ""))
+                self.whole.assert_called_once_with()
+                suite, mp, notes = self.ask(name, False, env)
+                self.assertEqual((suite, mp), (None, 9))      # (Thompson where its tables are made)
+                self.assertIn("maketables", notes)
+                self.whole.assert_not_called()
 
-    def test_let_through(self):
+    def test_not_without_its_files(self):
+        """TEMPO's on no Mac; CAM radiation's where its tables are."""
+        cam, tempo = "thompson-mp8-ysu-mm5-noah-cam3-v1", next(s["id"] for s in self.suites() if s["mp_physics"] == 900)
         for name in ("cpu", "metal"):
-            self.assertEqual(self.ask(name, True, "1"), (SUITE, 28, ""))
-            self.whole.assert_called_once_with()
-            suite, mp, notes = self.ask(name, False, "1")
-            self.assertEqual((suite, mp), (None, 9))
-            self.assertIn("maketables", notes)
+            self.assertEqual(self.ask(name, True, "", suite=cam)[0], cam)
+            suite, _, notes = self.ask(name, True, "", suite=cam, cam=False)
+            self.assertIsNone(suite)
+            self.assertIn("cam3_mac", notes)
+            suite, _, notes = self.ask(name, True, "", suite=tempo)
+            self.assertIsNone(suite)
+            self.assertIn("not available on a Mac", notes)
+
+    @staticmethod
+    def suites(menu=False):
+        from arhtmodelviewer import environment
+        return environment.physics_suites(menu)
+
+    def test_menu(self):
+        whole = {}
+        for platform in ("darwin", "win32"):
+            with mock.patch.object(sys, "platform", platform):
+                whole[platform] = {s["id"]: s["mp_physics"] for s in self.suites(menu=True)}
+        self.assertEqual({k for k, mp in whole["win32"].items() if mp != 900}, set(whole["darwin"]))
+        self.assertIn(900, whole["win32"].values())
+
+    def test_other_processors_keep_the_core(self):
+        """Windows and Linux without a graphics card: not tested there."""
+        for platform in ("win32", "linux"):
+            suite, _, notes = self.ask("cpu", True, "", platform=platform)
+            self.assertIsNone(suite)
+            self.assertIn("not tested", notes)
 
     def test_microphysics_a_mac_cannot_start(self):
         """Tables or a library that are not made for a Mac: another scheme and a word about it, not a run that stops."""

@@ -5,14 +5,18 @@
 The server runs as a child process under a small supervisor.  A GPU fault
 (CUDA "illegal memory access" and the like) poisons the whole process -- every
 later GPU call fails the same way -- so the child exits with RESTART_CODE and
-the supervisor starts a fresh one on the same port."""
+the supervisor starts a fresh one on the same port.  On a Mac's GPU (backend
+"metal") the fresh one runs the model on the processor, also when the GPU took
+the whole process down: the next start tries the GPU again."""
 import os
+import signal
 import subprocess
 import sys
 import threading
 import time
 
 RESTART_CODE = 75
+CRASHED = {-getattr(signal, s) for s in ("SIGABRT", "SIGBUS", "SIGFPE", "SIGILL", "SIGSEGV", "SIGTRAP") if hasattr(signal, s)}
 UPDATE_CODE = 76          # (sim.UPDATE_CODE) the page asked for the new code: restarted on it
 
 
@@ -57,6 +61,12 @@ def supervise(port: int, open_browser: bool, lan: bool = False, page: str = "/")
             print("Atmos-WRF was updated; restarting on the new code (your browser page reloads by itself)...",
                   flush=True)
             time.sleep(0.5)
+            continue
+        if env.get("ARHTMODELVIEWER_BACKEND") == "metal" and (code == RESTART_CODE or code in CRASHED):
+            env.update(ARHTMODELVIEWER_BACKEND="cpu", ARHTMODELVIEWER_GPU_FAILED="1")
+            print("The model stopped on this Mac's GPU. Restarting Atmos-WRF with the model on the processor, which is slower (your "
+                  "browser page reconnects by itself). The next start uses the GPU again.", flush=True)
+            time.sleep(1.0)
             continue
         if code != RESTART_CODE:
             sys.exit(code)

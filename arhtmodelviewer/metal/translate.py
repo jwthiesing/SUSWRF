@@ -39,6 +39,8 @@ def set_numerics() -> None:
 
 def source_for(code, options):
     """ArWen's binary32 form of the source, which its own compile route uses by default (Metal has no fp64)."""
+    from ..cpu.kernels import one_meaning
+    code = one_meaning(code)
     try:
         from gpuwm import fp32
     except ImportError:
