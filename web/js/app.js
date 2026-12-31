@@ -962,12 +962,40 @@ function stationNear(x, y) {
   return best;
 }
 
+// a forecast's run: the newest, or one picked by its start. The NAMs ended, so theirs is always picked
+const SF_ENDED = { nam: '2026-11-03T06', nam4km: '2026-11-03T06' };
+function showForecastRun() {
+  const m = $('sfSource').value, raob = m === 'raob', ended = SF_ENDED[m], every = m === 'hrrr' || m === 'rap' ? 1 : 6;
+  if (ended) { if (!S.sfForced) S.sfRunWas = $('sfRunKind').value; $('sfRunKind').value = 'past'; }
+  else if (S.sfForced) $('sfRunKind').value = S.sfRunWas;
+  S.sfForced = !!ended;
+  $('sfRunKind').disabled = !!ended;
+  const past = !raob && $('sfRunKind').value === 'past';
+  $('sfTimeRow').classList.toggle('hidden', !raob);
+  $('sfRunRow').classList.toggle('hidden', raob); $('sfFhRow').classList.toggle('hidden', raob);
+  $('sfRunAt').classList.toggle('hidden', !past); $('sfRunNote').classList.toggle('hidden', !past);
+  if (!past) return;
+  const was = +$('sfRunHour').value || 0;
+  $('sfRunHour').innerHTML = Array.from({ length: 24 / every }, (_, k) => `<option value="${k * every}">${String(k * every).padStart(2, '0')}</option>`).join('');
+  $('sfRunHour').value = was - was % every;
+  if (ended && (!$('sfRunDate').value || $('sfRunDate').value > ended.slice(0, 10))) { $('sfRunDate').value = ended.slice(0, 10); $('sfRunHour').value = +ended.slice(11); }
+  if (!$('sfRunDate').value) $('sfRunDate').value = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  $('sfRunDate').max = ended ? ended.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const t = new Date(forecastRun());
+  $('sfRunNote').textContent = (isNaN(t) ? '' : `Valid ${new Date(+t + 36e5 * (+$('sfFh').value || 0)).toISOString().slice(0, 13).replace('T', ' ')} UTC. `) +
+    (m === 'hrrr' ? 'Runs since July 2014. One older than about three months is about a 70 MB download.' : ended ? 'Its last runs are from early November 2026, and they go away as they get older than about three months.' : 'Runs of about the last three months.');
+}
+const forecastRun = () => $('sfRunKind').value === 'past' ? `${$('sfRunDate').value}T${String($('sfRunHour').value).padStart(2, '0')}:00:00Z` : '';
+
 async function fetchSounding() {
   const source = $('sfSource').value, note = $('sfNote'), go = $('sfGo');
   const ask = { source, station: $('sfStation').value, hour: +$('sfFh').value || 0 };
   if (source === 'raob') {
     if (!$('sfDate').value) { note.textContent = 'Pick a date first.'; return; }
     ask.time = `${$('sfDate').value}T${String($('sfHour').value).padStart(2, '0')}:00:00Z`;
+  } else if ($('sfRunKind').value === 'past') {
+    if (!$('sfRunDate').value) { note.textContent = "Pick the run's date first."; return; }
+    ask.run = forecastRun();
   }
   go.disabled = true; note.textContent = 'Asking for it…';
   try {
@@ -983,7 +1011,7 @@ async function fetchSounding() {
     }
     setupSummary();
     note.textContent = `${d.title}, ${d.levels} levels. It is in the library under Imported.` + (d.notes.length ? ` Note: ${d.notes.join('; ')}.` : '') +
-      (d.last ? ` The run goes to hour ${d.last}.` : '');
+      (d.run ? ` From the run of ${d.run.slice(0, 13).replace('T', ' ')} UTC` + (d.last ? `, which goes to hour ${d.last}.` : '.') : '');
   } catch (e) { note.textContent = e.message; } finally { go.disabled = false; }
 }
 
@@ -3115,10 +3143,10 @@ function bindUI() {
   $('sndParse').onclick = () => loadSounding({ text: $('sndText').value });
   $('sfHour').innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}</option>`).join('');
   $('sfSource').onchange = () => {
-    const raob = $('sfSource').value === 'raob';
-    $('sfTimeRow').classList.toggle('hidden', !raob); $('sfFhRow').classList.toggle('hidden', raob);
+    showForecastRun();
     fetchStations();
   };
+  $('sfRunKind').onchange = $('sfRunDate').onchange = $('sfRunHour').onchange = $('sfFh').oninput = showForecastRun;
   $('sfStation').onkeydown = e => {               // Enter after a name takes the list's first
     if (e.key !== 'Enter') return;
     if (!$('sfList').value && $('sfList').options.length) pickStation($('sfList').options[0].value); else $('sfGo').click();

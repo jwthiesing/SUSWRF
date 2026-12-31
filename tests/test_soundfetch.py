@@ -106,7 +106,7 @@ class Forecasts(unittest.TestCase):
 
         def fake(url):
             self.asked.append(url)
-            sid = url.rsplit("_", 1)[1].split(".")[0].upper()
+            sid = (url.split("station=")[1].split("&")[0] if "station=" in url else url.rsplit("_", 1)[1].split(".")[0]).upper()
             if sid not in have:
                 raise F.NotThere(url)
             return have[sid]
@@ -144,13 +144,58 @@ class Forecasts(unittest.TestCase):
         F._files.clear()
         self.assertEqual(self.get({"OUN": bufkit(self.start, sid="OUN")}, station="OUN")["station"], "OUN")
 
+    def test_a_past_run(self):
+        run = dt.datetime(2026, 10, 15, 6, tzinfo=UTC)
+        r = self.get({"KOKC": bufkit(run)}, hour=1, run="2026-10-15T06:00:00Z", source="gfs")
+        self.assertEqual((r["run"], r["valid"], r["last"]), ("2026-10-15T06:00:00Z", "2026-10-15T07:00:00Z", 2))
+        self.assertTrue(self.asked[0].startswith(F.PAST_URL)); self.assertIn("runtime=2026-10-15T06%3A00", self.asked[0])
+        with self.assertRaisesRegex(ValueError, "00, 06, 12 and 18"):
+            self.get({}, source="gfs", run="2026-10-15T07:00:00Z")
+        with self.assertRaisesRegex(ValueError, "future"):
+            self.get({}, run="2099-01-01T00:00:00Z")
+        F._files.clear()
+        with self.assertRaisesRegex(LookupError, "no RAP run from 2013"):
+            self.get({}, source="rap", run="2013-05-20T18:00:00Z")
+        self.assertEqual(len(self.asked), 1)                       # (no run: the airports around it are not asked)
+
+    def test_the_nam_ended(self):
+        r = self.get({"KOKC": bufkit(F.ENDED["nam"])}, source="nam")
+        self.assertEqual(r["run"], "2026-11-03T06:00:00Z"); self.assertIn("ended", r["notes"][0])
+        with self.assertRaisesRegex(ValueError, "its last run"):
+            self.get({}, source="nam", run="2026-12-01T12:00:00Z")
+
+    def test_an_old_hrrr(self):
+        """From NOAA's archive: the levels under the ground are left out, and the winds are turned from the grid's north to the true one."""
+        from arhtmodelviewer import hrrr as H
+        grid = dict(LaDInDegrees=38.5, LoVInDegrees=262.5, Latin1InDegrees=38.5, DxInMetres=3000.0, latitudeOfFirstGridPointInDegrees=21.138123,
+                    longitudeOfFirstGridPointInDegrees=237.280472)
+        lev, sfc = np.zeros((5, len(H.LEVELS), 353, 600), np.float32), np.zeros((len(H.SFC), 353, 600), np.float32)
+        z = 44330 * (1 - (np.array(H.LEVELS) / 1013.25) ** .1903)
+        for k, v in enumerate((z, 300 - .0065 * z, np.full(len(z), .004), np.zeros(len(z)), np.full(len(z), 20.0))):
+            lev[k] = v[:, None, None]
+        for k, v in zip(range(6), (90000.0, 1000.0, 295.0, 285.0, 0.0, 5.0)):
+            sfc[k] = v
+        with mock.patch.object(H, "fetch_hour", return_value=dict(levels=lev, sfc=sfc, grid=grid)) as f:
+            r = self.get({}, station="KBOI", hour=3, run="2016-05-09T18:00:00Z")
+        f.assert_called_once_with(dt.datetime(2016, 5, 9, 18, tzinfo=UTC), 3)
+        s = snd.parse_any(r["text"])
+        self.assertAlmostEqual(s.zsfc, 1000, delta=.1); self.assertAlmostEqual(s.psfc, 90000, delta=1)
+        self.assertTrue((s.p[1:] < 89000).all()); self.assertEqual((r["valid"], r["last"]), ("2016-05-09T21:00:00Z", None))
+        turn = np.degrees(np.arctan2(s.u[5], s.v[5]))              # along the grid's north, which west of 97.5 W points left of the true one
+        self.assertAlmostEqual(turn, np.sin(np.radians(38.5)) * (97.5 - 116.2), delta=.3)
+
+    def test_winds_along_the_grid(self):
+        """The HRRR's and RAP's files: turned to true north by what balloons showed (December 2026)."""
+        for model, lat, lon, off in (("hrrr", 47.9, -124.6, -16), ("hrrr", 46.9, -68.0, 19), ("hrrr", 35.2, -97.4, 0), ("rap", 47.9, -124.6, -14),
+                                     ("rap", 35.2, -97.4, 6.5), ("rap", 46.9, -68.0, 30), ("gfs", 46.9, -68.0, 0), ("nam", 46.9, -68.0, 0)):
+            self.assertAlmostEqual(F._grid_turn(model, lat, lon), off, delta=1.5)
     def test_a_feed_that_stopped(self):
         with self.assertRaisesRegex(ValueError, "seems to have stopped"):
             self.get({"KOKC": bufkit(self.start - dt.timedelta(days=57))})
 
     def test_not_a_model(self):
         with self.assertRaisesRegex(ValueError, "HRRR, RAP, GFS"):
-            self.get({}, source="nam")
+            self.get({}, source="ruc")
 
 
 class Stations(unittest.TestCase):
