@@ -71,7 +71,7 @@
 - Overlapping nests with the same grid spacing now exchange the air they share. Before, each simulated it on its own and they drifted apart, which left a straight seam in the storm, for example between two tornado zooms. Storms in overlapping nests come out different from before.
 - Tornado zooms near each other share an outer nest when both fit in it. This needs storm nests to be on.
 - Two tornado zooms that stay almost on top of each other for a minute of model time merge into one.
-- The auto zoom no longer puts a second zoom on a vortex that already has one. Two zooms following the very same spin merge after 10 seconds of model time instead of a minute.
+- The auto zoom no longer puts a second zoom on a vortex that already has one. A storm gets at most one extra zoom for a second mesocyclone (tornadoes still get their own), and one you remove stays off for a while. Two zooms following the very same spin merge after 10 seconds of model time instead of a minute.
 - A tornado zoom no longer sends out waves when it is placed or jumps. The air it took in, and its edges at every step, had pressures up to 10 hPa off. Runs with a tornado zoom come out different from before.
 - The auto zoom leaves a very weak spin for its storm's own rotation. It takes five minutes of model time with light winds, almost no pressure drop, no tornado and no strengthening, and a clearly stronger rotation more than 3 km away.
 - Fronts no longer stall at the edge of a nest. They pass through nests and tornado zooms at their set speed, so runs with fronts and nests come out different from before.

@@ -2788,6 +2788,12 @@ class Simulation:
         zoom's first detail on a mesocyclone, at the detail on a tornado; not counted against "storms at once"."""
         from . import tornado as tz
         eng = self.engine
+        if any(d[3] == rec["storm"] and d[2] > t for d in self._az_declined):
+            return                                # (you took a zoom off this storm: not put on again at the next look)
+        # one more zoom a storm, for its second mesocyclone: a storm's peaks come and go, and each new one got a zoom of
+        # its own (three at once on one storm, the run at half speed).  A tornado always gets one
+        if v[2] != "tornado" and any(r.get("companion") == zid for r in self._az_zooms.values()):
+            return
         spot = self._az_spot(float(v[0]), float(v[1]), v[2] == "tornado")
         if spot is None:                          # (a zoom is on that vortex already: looked at again at the next look)
             return

@@ -17,7 +17,7 @@ class Spot(unittest.TestCase):
             self.put.append((x, y, k.get("snap_km")))
             return N(id=3)
         s.engine = N(zooms=zooms, tornado_aim=lambda x, y, km: self.aim, tornado_box=box, note=lambda *a: None)
-        s.gov, s._az_zooms = None, {}
+        s.gov, s._az_zooms, s._az_declined = None, {}, []
         s._az_affordable = lambda d, z=None: d
         s._az_builds = lambda az, d=None: None
 
@@ -41,6 +41,19 @@ class Spot(unittest.TestCase):
     def test_the_same_tornado_seen_a_little_off(self):
         self.aim = {"x": 29900.0, "y": 23300.0, "kind": "vortex"}
         self.assertEqual(self.companion(30500.0, 23300.0, "tornado"), [])
+
+    def test_one_companion_a_storm_but_for_a_tornado(self):
+        self.s._az_zooms = {1: {"storm": 1}, 2: {"storm": 1, "companion": 1}}
+        self.aim = {"x": 32000.0, "y": 21000.0, "kind": "vortex"}
+        self.assertEqual(self.companion(31500.0, 21500.0), [])
+        self.assertEqual(self.companion(32000.0, 21000.0, "tornado"), [(32000.0, 21000.0, 0.0)])
+
+    def test_one_removed_by_hand_stays_off(self):
+        self.aim = {"x": 32000.0, "y": 21000.0, "kind": "vortex"}
+        self.s._az_declined = [(31000.0, 21000.0, 3000.0, 1)]
+        self.assertEqual(self.companion(31500.0, 21500.0), [])
+        self.s._az_declined = [(31000.0, 21000.0, 2000.0, 1)]    # (long ago)
+        self.assertEqual(len(self.companion(31500.0, 21500.0)), 1)
 
     def test_the_first_zoom_goes_on_as_before(self):
         self.s.engine.zooms = []
