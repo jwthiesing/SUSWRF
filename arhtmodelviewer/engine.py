@@ -28,6 +28,7 @@ import math
 import time
 import traceback
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -282,6 +283,7 @@ FOLLOW_LEAD = 450.0      # s of storm motion a patch at its size limit sits ahea
 FOLLOW_RECENTRE = 0.12   # x its side: how far off that place it may drift before it shifts
 FOLLOW_EDGE = 0.15       # x its side: a strong storm this close to an edge shifts it whatever its centre
 FOLLOW_STRONG = 0.6      # x the highest ranked storm (nest.Rotation.score): the storms a patch at its size limit keeps
+HAND_NEST_RATIO = 2      # a nest added by hand to a run started without storm nests: this x finer
 HAND_HOLD = 900.0        # s a patch moved by hand stays where it was put before following its storms again
 SPIN_UP_MIN = 20.0       # min the environment's wind is mixed before a single-sounding run (Engine.spin_up)
 SPIN_UP_GROUND_MIN = 30.0   # min of it, with the ground's friction, without the steady environment
@@ -582,6 +584,7 @@ class Engine:
             from .largescale import LargeScaleAscent
             self.ls = LargeScaleAscent(env, self.opt.ls_w_cms, self.opt.ls_top_km)
         self.nests = None
+        self.refused = None                   # the last nest asked for by hand that could not be (refuse)
         if self.opt.refine_ratio and self.opt.refine_ratio >= 2:
             from .nest import Nests
             self.nests = Nests(self, self.opt.refine_ratio, self.opt.refine_km, self.opt.refine_max)
@@ -708,7 +711,7 @@ class Engine:
                         snap = snapshot_patch(n.patch)
                         if snap is not None:
                             refine_keep.append((depth, 0.5 * (d["x0"] + d["x1"]), 0.5 * (d["y0"] + d["y1"]),
-                                                n.track_id, snap))
+                                                n.track_id, snap, n.hand))
         except Exception as exc:                  # noqa: BLE001 - they then start from the new grid
             self.note("nest", f"the refinement nests' fields not kept through the regrid: {exc}")
             refine_keep = []
@@ -783,10 +786,12 @@ class Engine:
                 self._nest_seeds = sorted((k[4] for k in refine_keep), key=lambda s: -s["dx"])
                 back = 0
                 try:
-                    for depth, cx, cy, track, _ in sorted(refine_keep, key=lambda k: k[0]):
+                    for depth, cx, cy, track, _, hand in sorted(refine_keep, key=lambda k: k[0]):
                         if depth < len(levels):
                             lvl = levels[depth]
-                            if lvl.place(lvl._parent_rect_at(cx, cy), track) is not None:
+                            n = lvl.place(lvl._parent_rect_at(cx, cy), track)
+                            if n is not None:
+                                n.hand = hand
                                 back += 1
                 finally:
                     self._nest_seeds = None
@@ -1050,10 +1055,37 @@ class Engine:
         return bool(self.nests) and self.nests.move(nid, x, y)
 
     def add_nest(self, x: float, y: float) -> bool:
-        if not self.nests:
-            self.note("nest", "this run has no refinement nests (Grid: storm nests) to add one")
-            return False
-        return self.nests.add_on(x, y)
+        """A nest added by hand on the storm at ground point (x, y).  A run started without storm nests gets a level
+        for them now: 2:1, none placed on its own."""
+        if self.cyc_nests is not None:
+            return self.refuse("No nest added: a hurricane run's nests stay on its cyclones.")
+        lvl = self._storm_nests()
+        if lvl is None:
+            from .nest import Nests, attach_level
+            dx = self.env.grid.dx
+            if dx / HAND_NEST_RATIO < 99.0:
+                return self.refuse(f"No nest added: it would be finer than 100 m on this {dx:.0f} m grid. "
+                                   "Use a tornado zoom instead.")
+            fits = max((min(p.rect.nx, p.rect.ny) * dx / 1000.0 for p in self.patches), default=0.0)
+            self.opt.refine_ratio, self.opt.refine_max = HAND_NEST_RATIO, 0          # (a regrid makes the level again)
+            self.opt.refine_km = max(min(self.opt.refine_km, 0.5 * fits), 8.0)
+            lvl = Nests(self, self.opt.refine_ratio, self.opt.refine_km, 0)
+            attach_level(self, None, lvl)
+        return lvl.add_on(x, y)
+
+    def _storm_nests(self):
+        """The level of the run's storm nests, or None: a tornado zoom's own levels may hang beside it, or alone."""
+        from .nest import Siblings
+        for m in (self.nests.members if isinstance(self.nests, Siblings) else [self.nests]):
+            if m is not None and m.owner is None:
+                return m
+        return None
+
+    def refuse(self, text: str) -> bool:
+        """A nest asked for by hand that cannot be: in the log, and for the page to say on the map.  False."""
+        self.note("nest", text)
+        self.refused = {"n": (self.refused or {"n": 0})["n"] + 1, "text": text}
+        return False
 
     # ---------------------------------------------------------- logging
     def note(self, kind: str, text: str) -> None:
@@ -1905,7 +1937,8 @@ class Engine:
 
     def _window_follow(self) -> None:
         """The window shifts (it never grows) when its storms come within the trigger distance of its edge, holding
-        them all, or once they no longer fit, its strongest storm; then every patch is kept inside it."""
+        them all, or once they no longer fit, its nests and its strongest storm (_window_hold); then every patch is
+        kept inside it."""
         if self.window is None or not self.patches:
             return
         b = self.opt.block
@@ -1916,28 +1949,63 @@ class Engine:
                 boxes.append((p, box))
         if not boxes:
             return
+        must = self._window_hold(boxes)
+        if self._window_ride(must):
+            return
         every = boxes[0][1]
         for _, box in boxes[1:]:
             every = every.union(box)
         every = every.expanded(self.trigger)
+        for r in self._nest_rooms():
+            every = every.union(r)
         if self.window.contains(every):
             return
         hold = every
         if every.nx > self.win_nx - b or every.ny > self.win_ny - b:
-            best = None
-            for p, _ in boxes:
-                core = self._main_updraft(p)
-                if core is not None and (best is None or core.cells > best.cells):
-                    best = core
-            if best is None:
-                return
-            hold = best.expanded(self.trigger)
-            if self.window.contains(hold):
+            hold = must
+            if hold is None or self.window.contains(hold):
                 return
         new = self._fit_rect(hold, hold, self.win_nx, self.win_ny)
         if new != self.window:
             self.window = new
             self._window_clip_all("inside the fixed domain")
+
+    def _nest_rooms(self) -> list:
+        """The run's own cells under each outer nest (a tornado zoom's first), with room round it: the domain leaves
+        none of them near its edge."""
+        from .nest import PARENT_MARGIN
+        items = sorted(self.nests.items, key=lambda n: (n.pin is None, not n.hand, -n.rank)) if self.nests else []
+        return [n.parent_rect().expanded(max(PARENT_MARGIN, self.trigger // 2)) for n in items]
+
+    def _window_hold(self, boxes) -> Rect | None:
+        """What the window keeps inside when its storms spread wider than it: its nests, then its strongest storm with
+        the trigger distance round it, each if it still fits with those before.  None: no nest and no deep updraft."""
+        b, hold = self.opt.block, None
+        cores = [got for got in (self._updraft_core(p) for p, _ in boxes) if got is not None]
+        storm = [max(cores, key=lambda g: g[0])[1].expanded(self.trigger)] if cores else []
+        for r in self._nest_rooms() + storm:
+            u = r if hold is None else hold.union(r)
+            if hold is None or (u.nx <= self.win_nx - b and u.ny <= self.win_ny - b):
+                hold = u
+        return hold
+
+    def _window_ride(self, must: Rect | None) -> bool:
+        """The window moves on at domain_motion, as the one-patch fixed domain does (_ride).  False when it should
+        follow its storms instead: no motion asked for, or its nests or strongest storm (``must``) would come near its
+        edge.  It only ever followed them, so it stood still until a storm neared an edge."""
+        dm = self.domain_motion
+        if dm is None or (abs(dm[0]) < 0.05 and abs(dm[1]) < 0.05):
+            return False
+        ride = getattr(self, "_win_ride", None)
+        if ride is None or ride.rect != self.window or ride.motion != tuple(dm):       # (it moved some other way)
+            ride = self._win_ride = SimpleNamespace(rect=self.window, motion=tuple(dm), drift_anchor=None)
+        win = self._drift_window(ride) or self.window
+        if must is not None and not win.contains(must):
+            return False
+        if win != self.window:
+            self.window = ride.rect = win            # (its anchor stays: the whole path at the motion asked for)
+            self._window_clip_all("moving with the grid motion asked for")
+        return True
 
     def _cover_fixed(self, s: forcing.StormStart) -> bool:
         """A fixed-size domain takes a storm start inside it, or shifts to hold it along
@@ -2807,7 +2875,7 @@ class Engine:
                 ride = self._ride(p)
                 if ride is not None:
                     if ride != p.rect:
-                        self._commit(ride, [p], "moving with the grid motion asked for")
+                        self._commit_ride(ride, p)
                     continue
                 core = self._storms_core(p, self.cap)
                 if core is not None:
@@ -2905,7 +2973,7 @@ class Engine:
         ride = self._ride(p)
         if ride is not None:
             if ride != p.rect:
-                self._commit(ride, [p], "moving with the grid motion asked for")
+                self._commit_ride(ride, p)
             return
         core = self._storms_core(p, n)
         if core is not None:
@@ -2950,7 +3018,16 @@ class Engine:
         core = self._main_updraft(p)
         if core is not None and not win.contains(self._shaped(core.expanded(self.trigger))):
             return None
+        if any(p.rect.intersects(r) and not win.contains(r) for r in self._nest_rooms()):
+            return None                              # (nor leave its nests at an edge)
         return win
+
+    def _commit_ride(self, rect: Rect, p: Patch) -> None:
+        """The patch on where it rides to, its start kept: a new start at every whole block, taken once half of one is
+        travelled, moved it at twice the motion asked for."""
+        got = self._commit(rect, [p], "moving with the grid motion asked for")
+        if got is not None:
+            got.drift_anchor = p.drift_anchor
 
     def _drift_window(self, p: Patch) -> Rect | None:
         """The patch moved on at domain_motion since it reached this size (whole blocks, so it steps every
@@ -3336,9 +3413,12 @@ class Engine:
                 # an uncapped sounding its overturning boundary layer's TKE churned every patch edge into echo lines
                 self._edge_tke(p)
             if p.am_maps is not None:
+                from . import nest
+                under = nest.held_under(self.nests, p) if self.nests and forcing._has_fronts(p) else ()
                 forcing.apply_airmass(p, self.dt, self.rim, self.opt.rim_tau, self.opt.airmass_keep_tau,
                                       rim=self.opt.rim)
                 forcing.apply_wind_hold(p, self.dt)
+                nest.pass_on(under, p)
             _clamp_vapour(p.state)
         if shared:
             self._ovl.restore()
@@ -3413,7 +3493,8 @@ class Engine:
 
     def _nest_substep(self, p: Patch, t: float, h: float) -> None:
         """One nest step of h s from t, with the forcing a patch step gets (drag, storm starts, persistence),
-        but no rim or air-mass relaxation: its edges are its parent's air."""
+        but no rim or air-mass relaxation: its edges are its parent's air, and what the air masses did to the patch
+        is passed on to it once a step (nest.pass_on)."""
         from .profiler import PROF
         PROF.lap("nests/our work between sub-steps (edges relaxed, inner levels' setup)")
         p.set_dt(h)
@@ -3475,7 +3556,7 @@ class Engine:
             "domain_shape": [list(q) for q in self.opt.domain_shape] if self.fixed and self.opt.domain_shape else None,
             "tracks": [tr.to_json(self.env.storm_motion) for tr in self.tracks.live],
             "nudgers": [n.to_json() for n in self.nudgers],
-            "nests": self.nests.to_json() if self.nests else [],
+            "nests": self.nests.to_json() if self.nests else [], "nest_refused": self.refused,
             "tornado": dict(self.tornado.to_json(), id=self.tornado.id) if self.tornado is not None else None,
             "tornadoes": [dict(z.to_json(), id=z.id) for z in self.zooms],
             "cyclone_nests": self.cyc_nests.to_json() if self.cyc_nests is not None else None,

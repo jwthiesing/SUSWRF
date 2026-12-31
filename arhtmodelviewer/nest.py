@@ -708,6 +708,9 @@ def _overlap(todo, t0: float, dt: float, sub_step) -> None:
             lvl.drop(n, f"its step failed: {exc}")
 
 
+AIRMASS_FIELDS = ("thp", "qv", "u", "v")         # what forcing.apply_airmass and apply_wind_hold change
+
+
 class Siblings:
     """Several nest levels side by side where one level hangs -- the run's root (Engine.nests) or inside a level (its
     ``inner``): each tornado zoom's own chain of levels, at its own detail.  It does what a level does, for each of
@@ -825,6 +828,46 @@ def detach_level(eng, parent, lvl) -> None:
         eng.nests = new
     else:
         parent.inner = new
+
+
+def _under(node, parent):
+    """(level, nest, its parent's local cells) of the nests of ``node`` (the root, a level's ``inner``) in ``parent``."""
+    for lvl in (node.members if isinstance(node, Siblings) else [node] if node is not None else []):
+        for n, p in lvl._todo(parent):
+            yield lvl, n, lvl._window(parent, n.parent_rect())
+
+
+def held_under(node, parent) -> list:
+    """The parent's air under its nests before the air masses are applied to it, for ``pass_on``."""
+    out = []
+    for lvl, n, win in _under(node, parent):
+        out.append((lvl, n, win, {k: _face_cells(getattr(parent.state, k), k, win).copy() for k in AIRMASS_FIELDS}))
+    return out
+
+
+def pass_on(held, parent) -> None:
+    """What the air masses' keep did to the parent (a kept front's cold air and winds), in the nests under it too, down
+    every level.  Without it a nest had only its edges' air: the front, which the keep moves at its set speed, stalled
+    at the nest's edge, and the nest's feedback took it out of the parent there."""
+    for lvl, n, win, was in held:
+        got = {k: _face_cells(getattr(parent.state, k), k, win) - a for k, a in was.items()}
+        _add_down(lvl, n, parent, win, got)
+
+
+def _face_cells(a, name: str, win: Rect):
+    return a[:, win.j0:win.j1 + (name == "v"), win.i0:win.i1 + (name == "u")]
+
+
+def _add_down(lvl, n, parent, win: Rect, got: dict) -> None:
+    add = {}
+    for k, a in got.items():
+        jpos, ipos = lvl._positions(n.rect, win, parent, k == "u", k == "v")
+        v = _interp(a, jpos, ipos)
+        add[k] = v = v if lvl.vmaps is None else lvl.vmaps.up(v)
+        f = getattr(n.patch.state, k)
+        f += v.astype(f.dtype)
+    for inner, m, w in _under(lvl.inner, n.patch):
+        _add_down(inner, m, n.patch, w, {k: _face_cells(a, k, w) for k, a in add.items()})
 
 
 def iter_levels(node):
@@ -1321,8 +1364,7 @@ class Nests:
             # it goes just where it was put (it follows its storm's near-ground rotation from the next check)
         moved = lv.place(lv._parent_rect_at(x, y), n.track_id, old=n)
         if moved is None:
-            eng.note("nest", f"nest {nid} cannot go there: it has to sit inside a patch (or its outer nest)")
-            return False
+            return eng.refuse(f"Nest {nid} cannot go there: it has to sit inside a patch (or its outer nest).")
         n.hold_until = -math.inf if tr is not None else eng.t + HAND_HOLD
         eng.note("nest", f"nest {nid} moved by hand to ({x / 1000:.0f}, {y / 1000:.0f}) km"
                          + (f", now on storm {n.track_id}" if lv.parent is None and n.track_id is not None else ""))
@@ -1332,16 +1374,19 @@ class Nests:
         """A nest added by hand on the storm nearest ground point (x, y) (or on the point, without one near)."""
         eng = self.engine
         if sum(1 for n in self.items if n.hand) >= HAND_MAX:
-            eng.note("nest", f"already {HAND_MAX} nests added by hand: move one, or let one end, first")
-            return False
+            return eng.refuse(f"No nest added: there are {HAND_MAX} added by hand already. Move one of them instead.")
         tr = eng.tracks.nearest(x, y, eng.t, within=15000.0)
         if tr is not None and any(n.track_id == tr.id for n in self._followers()):
-            eng.note("nest", f"storm {tr.id} has a nest already")
-            return False
-        n = self.place(self._parent_rect_at(x, y), tr.id if tr is not None else None, why=" (added by hand)")
+            return eng.refuse(f"No nest added: storm {tr.id}, the nearest one to your click, has a nest already.")
+        pr = self._parent_rect_at(x, y)
+        self._mem_wait = -math.inf                       # (asked for by hand: look at the memory now)
+        n = self.place(pr, tr.id if tr is not None else None, why=" (added by hand)")
         if n is None:
-            eng.note("nest", "no nest there: it has to sit inside a patch, with room for its whole box")
-            return False
+            km = pr.nx * self.base.grid.dx / 1000.0
+            return eng.refuse(f"No nest added: its {km:.0f} km box has to fit inside a patch there, with some room round it."
+                              if self._fit(pr) is None else
+                              "No nest added: there is not enough GPU memory left for it." if self.mem_note else
+                              "No nest added: it could not be built. The Console tab says why.")
         n.hand = True
         if tr is None:
             n.hold_until = eng.t + HAND_HOLD

@@ -1343,6 +1343,7 @@ async function poll() {
   WildTab.onPoll();
   Metar.onPoll();
   renderGridNow();
+  tellRefusal(st);
   fillRadarSelect();
   if (!S.detached && st.frames !== S.lastFrameCount) {
     const frames = await getJSON('/api/frames');
@@ -2266,6 +2267,7 @@ function moveGrab(x, y) {
       if (!moved) { await addNestAt(x, y); return; }
       const c = at(a, b);
       try {
+        if (hit.kind === 'nest') S.nestAsked = ((S.run && S.run.nest_refused) || { n: 0 }).n;
         if (hit.kind === 'nest') await api('/api/run/nest/move', { id: p.id, x: c.x, y: c.y });
         else await api('/api/run/patch/move', { id: p.id, x: c.x, y: c.y, lock: shift });
       } catch (e) { notify('Move: ' + e.message); }
@@ -2276,7 +2278,16 @@ function moveGrab(x, y) {
 async function addNestAt(x, y) {
   const run = runActive() ? S.run : null;
   if (!run) { notify('Moving patches and nests works on a running model.'); return; }
+  S.nestAsked = (run.nest_refused || { n: 0 }).n;            // (a refusal after this one is the answer to it)
   try { await api('/api/run/nest/add', { x, y }); } catch (e) { notify('Nest: ' + e.message); }
+}
+
+// why a nest added or moved from this page could not be: the run answers at its next step
+function tellRefusal(st) {
+  const r = st.nest_refused;
+  if (S.nestAsked === undefined || !r || r.n <= S.nestAsked) return;
+  S.nestAsked = r.n;
+  notify(r.text);
 }
 
 // the Radar kind menu: 1 WSR-88D, 3 TDWR, 4 the world's other radars (types 4 S band and 5 C band)
