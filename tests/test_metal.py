@@ -939,6 +939,23 @@ extern "C" __global__ void shared_halves(float* a, float* b, int n) {
         self.assertLess((off > 0).mean(), 0.01)
         self.assertLessEqual(off.max(), 1)
 
+    def test_p3_freezes_the_smallest_droplets(self):
+        """a middle product under the smallest normal number is 0 on Apple's GPUs, and P3 froze no droplets of very cold cloud there"""
+        text = """extern "C" __global__ void arht_freeze(const float* lamc, float* out, int n) {
+            int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+            const float P3_CONS6 = 548.3114f, gam_q = 1.2164510e17f, tmp1 = 4.0e14f; float d = 1.0f / lamc[i], dum = (d * d) * d;
+            out[i] = P3_CONS6 * gam_q * tmp1 * (dum * dum); }"""
+        lamc = np.geomspace(1e5, 1.6e7, N).astype(f4)
+        out = cp.zeros(N, f4)
+        cp.RawModule(code=text).get_function("arht_freeze")((N // 64 + 1,), (64,), (cp.asarray(lamc), out, i4(N)))
+        want = 548.3114 * 1.2164510e17 * 4.0e14 / lamc.astype("f8") ** 6
+        self.assertLess(np.abs(out.get() / want - 1).max(), 3e-6)
+        import re, gpuwm
+        from pathlib import Path
+        from arhtmodelviewer.metal import translate
+        p3 = (Path(gpuwm.__file__).parent / "core/kernels/p3.cu").read_text()
+        self.assertEqual(len(translate.SMALL[0][0].findall(re.sub(r"//[^\n]*", "", p3))), 1)     # (ArWen's own text still has it, once)
+
     def test_arrays_and_tables_of_pointers(self):
         a, b, c, d = (cp.zeros(N, f4) for _ in range(4))
         i = np.arange(N, dtype=f4)

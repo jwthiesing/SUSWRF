@@ -22,7 +22,7 @@ class Untranslatable(Exception):
 def _id() -> str:
     global _ID
     if _ID is None:
-        _ID = hashlib.sha256((HERE / "cu2msl.py").read_bytes() + (HERE / "shim.metal").read_bytes() + (HERE / "soft64.metal").read_bytes() + b"3" + os.environ.get("CC_NOINLINE", "").encode()).hexdigest()[:16]
+        _ID = hashlib.sha256((HERE / "cu2msl.py").read_bytes() + (HERE / "shim.metal").read_bytes() + (HERE / "soft64.metal").read_bytes() + b"4" + os.environ.get("CC_NOINLINE", "").encode()).hexdigest()[:16]
     return _ID
 
 
@@ -37,6 +37,11 @@ def set_numerics() -> None:
         os.environ.setdefault(k, v)
 
 
+#: products whose own middle is a subnormal number, which Apple GPUs take as 0: the same factors in another order.  P3's freezing of cloud
+#: droplets has 1 / lamc^6, down to 1e-42 for the smallest droplets: none of them froze, where the processor froze them all in a step
+SMALL = [(re.compile(r"P3_CONS6\s*\*\s*gam_q\s*\*\s*tmp1\s*\*\s*\(\s*dum\s*\*\s*dum\s*\)"), "(P3_CONS6 * gam_q * dum) * (tmp1 * dum)")]
+
+
 def source_for(code, options):
     """ArWen's binary32 form of the source, which its own compile route uses by default (Metal has no fp64)."""
     from ..cpu.kernels import one_meaning
@@ -45,7 +50,10 @@ def source_for(code, options):
         from gpuwm import fp32
     except ImportError:
         return code
-    return fp32.source_for(code, tuple(options or ()))
+    code = fp32.source_for(code, tuple(options or ()))
+    for was, now in SMALL:
+        code = was.sub(now, code)
+    return code
 
 
 TABLE = re.compile(r"__constant__\s+(?:const\s+)?((?:\w+\s+)*?\w+)\s+(\w+)\s*(?:\[\s*(\d+)\s*\])?\s*;")

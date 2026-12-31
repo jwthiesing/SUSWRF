@@ -157,7 +157,9 @@ Since then, over the same hour: Thompson with 2-moment graupel/hail (38; its tab
 **P3 (50-53) and Jensen-ISHMAEL (55)** run on the GPU since the translator takes forward jumps (`cu2msl.jumps`: a flag, and a break out of each loop on the way), arrays and tables of pointers, and shared memory
 handed over by reference. Two things of theirs to know:
 - `1 - exp(-x)` with `x` next to 0 wants every digit of `exp`, and Metal's own is a digit off. P3 evaporated its last rain many times too fast by that. Behind a `1 -` the translator puts `cc_exp_near0`, rightly rounded but for 1 in 500.
-- The check still calls `p3k_levels_process` and `ishk_levels` wrong, and neither is in its own storms (9, 10, 28). For P3 it is the made-up inputs of "stores that change nothing" below; from a storm's own, first steps and grown, no cell differs.
+- `p3k_levels_process` was wrong until Dec 31: `1 / lamc^6` in the freezing of cloud droplets is subnormal for the smallest droplets, which an Apple GPU takes as 0, so none froze in very cold cloud.
+  `translate.SMALL` puts the same factors in another order for the GPU's text. The check had flagged it, and it was put down to made-up inputs here: it was in the grown storm's own cells.
+- The check still calls `ishk_levels` wrong, which is not in its own storms (9, 10, 28).
   For ISHMAEL the first steps agree, and in the grown storm at most 21 of 51,200 cells of a field differ,
   mostly ice shapes at a cut-off (in three cells the GPU drops the last ice and the processor keeps it); a nudge explains only some of them. What decides is an hour of storm, on both, beside one from a nudged start. Correlation at 60 min, GPU against processor (nudged against processor):
   P3 (50) 0.986-0.997 (0.939-0.993), P3 (52) 0.975-0.992 (0.959-0.992), ISHMAEL 0.972-0.999 (0.92-0.98). The grid follows the storm in jumps of 16 cells, and a nudge can move a jump by a few minutes: line the maps up before comparing.
