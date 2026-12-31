@@ -76,6 +76,7 @@ CFL_W = 0.9
 MEM_WAIT = 120.0             # s a level places no nest after one did not fit in the GPU's memory
 LOST_AFTER = 600.0          # s a nest keeps its place once its storm is no longer followed
 NEST_MS_STALE = 60.0         # s of wall time: a nest level's timing entry not updated this long is dropped
+COVERED = 0.5                # of a storm nest's box under a tornado zoom's nest of the same level: the zoom's takes its place
 REPLACE_PIN = 0.12           # a pinned nest is re-placed when its pin is this far (x its side) off its centre
 PARENT_MARGIN = 4            # parent cells between a nest and its parent patch's edges (rim, stencils)
 # the prognostic fields fed back to the parent (diagnostics such as p, al are re-diagnosed from them)
@@ -582,6 +583,7 @@ class Nest:
         self.lost_since = None         # model time its storm stopped being followed
         self.placed_at = 0.0
         self.pin = None                # Nests.pins key: a nest kept on a point given from outside (tornado.py)
+        self.adopted = False           # pinned, and in a storm nest's place: one again when its zoom goes (Nests._hand_back)
         self.hand = False              # added by hand (Nests.add_on): not counted in max_nests, never swapped
         self.hold_until = -math.inf    # moved by hand (Nests.move): kept where it was put until then
         self.rank = 0.0                # its storm's Rotation.score at the last placement check
@@ -604,6 +606,12 @@ class Nest:
         d.update(ratio=self.ratio, dx=self.patch.env.grid.dx, track=self.track_id,
                  level=getattr(self.patch, "nest_level", 1), pinned=self.pin is not None, hand=self.hand)
         return d
+
+
+def _share(a: Rect, b: Rect) -> float:
+    """How much of box ``a`` box ``b`` covers (0-1)."""
+    w, h = min(a.i1, b.i1) - max(a.i0, b.i0), min(a.j1, b.j1) - max(a.j0, b.j0)
+    return w * h / (a.nx * a.ny) if w > 0 and h > 0 else 0.0
 
 
 def _pin_label(pin) -> str:
@@ -1290,11 +1298,14 @@ class Nests:
         return False
 
     def drop(self, n: Nest, why: str) -> None:
-        if self.inner:                                    # the nests inside it go with it
-            for m in [m for m in self.inner.items if n.patch.rect.intersects(m.parent_rect())]:
-                self.inner.drop(m, why)
-        n.patch.free()
         self.items.remove(n)
+        # the nests inside it go with it (not one that also lies in another nest of this level: a tornado zoom's own)
+        inner = self.inner.members if isinstance(self.inner, Siblings) else [self.inner] if self.inner else []
+        for lvl in inner:
+            for m in [m for m in lvl.items if n.patch.rect.intersects(m.parent_rect())]:
+                if (m.pin is None and m.track_id == n.id) or lvl._parent_of(m.parent_rect()) is None:
+                    lvl.drop(m, why)
+        n.patch.free()
         release_freed()
         self.engine.note("nest", f"nest {n.id} removed ({why})")
 
@@ -1319,6 +1330,51 @@ class Nests:
     def _auto(self) -> list:
         """The nests placed on storms (not on pins, not added by hand): the ones max_nests counts."""
         return [n for n in self.items if n.pin is None and not n.hand]
+
+    def _auto_count(self) -> int:
+        """What counts against max_nests: the automatic nests, and those a tornado zoom has taken the place of."""
+        return len(self._auto()) + sum(1 for n in self.items if n.pin is not None and n.adopted and not n.hand)
+
+    # ---------------------------------------------------------------- storm nests and a tornado zoom's
+    def _covered(self, pr: Rect) -> "Nest | None":
+        """The tornado zoom's nest of this level over at least COVERED of parent cells ``pr``, or None."""
+        return next((p for p in self.items if str(p.pin).startswith("tornado")
+                     and _share(pr, p.parent_rect()) >= COVERED), None)
+
+    def _storm_nest_under(self, pr: Rect) -> "Nest | None":
+        """The storm nest (automatic or added by hand) most covered by a zoom's box ``pr``, if at least COVERED is."""
+        n = max(self._followers(), key=lambda m: _share(m.parent_rect(), pr), default=None)
+        return n if n is not None and _share(n.parent_rect(), pr) >= COVERED else None
+
+    def _hand_back(self, n: Nest) -> None:
+        """A nest its tornado zoom no longer holds, taken from a storm: that storm's nest again, with all it resolved."""
+        n.pin, n.adopted, n.lost_since, n.hold_until = None, False, None, -math.inf
+        if self.parent is not None:
+            outer = self._parent_of(n.parent_rect())
+            n.track_id = outer.id if outer is not None else n.track_id
+        else:
+            d = n.patch.to_json()
+            tr = self.engine.tracks.nearest(0.5 * (d["x0"] + d["x1"]), 0.5 * (d["y0"] + d["y1"]), self.engine.t,
+                                            within=0.3 * (d["x1"] - d["x0"]))
+            n.track_id = tr.id if tr is not None else n.track_id
+        if n.track_id is not None and any(m.track_id == n.track_id for m in self._followers() if m is not n):
+            self.drop(n, "its storm has another nest")
+        else:
+            self.engine.note("nest", f"nest {n.id}: a storm nest again (the tornado zoom left it)")
+
+    def _give_way(self) -> None:
+        """Automatic storm nests that have come to lie mostly under a tornado zoom's nest of this level are dropped: the
+        zoom's does their work, and both cost the same.  (Not one added or just moved by hand.)"""
+        for n in self._auto():
+            p = self._covered(n.parent_rect()) if self.engine.t >= n.hold_until else None
+            if p is None:
+                continue
+            p.adopted = True
+            for lvl in iter_levels(self.inner):               # its inner nest is the zoom nest's now (or goes with it)
+                if lvl.parent is self and not any(m.track_id == p.id for m in lvl._followers()):
+                    for m in [m for m in lvl._followers() if m.track_id == n.id][:1]:
+                        m.track_id = p.id
+            self.drop(n, f"nest {p.id}, the tornado zoom's, covers it")
 
     def _followers(self) -> list:
         """Every nest kept on a storm (automatic or added by hand)."""
@@ -1402,12 +1458,28 @@ class Nests:
         """A nest centred on every pin of this level (re-placed when its parent moved off it or the pin is
         REPLACE_PIN of its side off, keeping resolved fields via old=n); a pinned nest whose pin is gone is dropped."""
         for n in [n for n in self.items if n.pin is not None and n.pin not in self.pins]:
-            self.drop(n, f"{_pin_label(n.pin)}: no longer there")
+            if n.adopted:
+                self._hand_back(n)
+            else:
+                self.drop(n, f"{_pin_label(n.pin)}: no longer there")
         side = self._side_cells() * self.base.grid.dx
         for key, (x, y) in list(self.pins.items()):
             n = next((m for m in self.items if m.pin == key), None)
+            want = self._parent_rect_at(x, y)
+            # a zoom put (or gone) where a storm nest already is takes that one over, with all it resolved, instead of
+            # running a second one on the same storm
+            if str(key).startswith("tornado") and (n is None or _share(want, n.parent_rect()) < COVERED):
+                got = self._storm_nest_under(want)
+                if got is not None:
+                    got.pin, got.adopted = key, True
+                    if n is not None and n.adopted:
+                        self._hand_back(n)
+                    elif n is not None:
+                        self.drop(n, "the tornado zoom went to another storm's nest")
+                    n = got
+                    self.engine.note("nest", f"nest {n.id}: the tornado zoom's now, in place of a second one there")
             if n is None:
-                self.place(self._parent_rect_at(x, y), None, pin=key)
+                self.place(want, None, pin=key)
                 continue
             d = n.patch.to_json()
             outside = self._parent_of(n.parent_rect()) is None
@@ -1417,6 +1489,7 @@ class Nests:
                 if got is None and outside:
                     # Fallback: try fitting at the nest's current centre before giving up
                     self.place(self._parent_rect_at(0.5 * (d["x0"] + d["x1"]), 0.5 * (d["y0"] + d["y1"])), None, old=n)
+        self._give_way()
 
     def _manage_inner(self) -> None:
         """One nest in each outer nest that has run INNER_MIN_AGE, on its UH03 maximum when that is a mesocyclone
@@ -1459,8 +1532,9 @@ class Nests:
                 vx, vy = tr.velocity(getattr(eng.env, "storm_motion", None) or (0.0, 0.0))
                 x, y = x + 0.5 * vx * FOCUS_LEAD, y + 0.5 * vy * FOCUS_LEAD
             if n is None:
-                if len(self._auto()) < self.max_nests:
-                    self.place(self._parent_rect_at(x, y), outer.id)
+                pr = self._parent_rect_at(x, y)
+                if self._auto_count() < self.max_nests and self._covered(pr) is None:
+                    self.place(pr, outer.id)
                 continue
             n.lost_since = None
             if eng.t < n.hold_until:
@@ -1524,14 +1598,16 @@ class Nests:
             _, x, y, _ = tr.last
             if any(math.hypot(x - cx, y - cy) < 0.5 * side for cx, cy in map(centre, self.items)):
                 continue                           # inside another nest already
-            if len(self._auto()) >= self.max_nests:
+            ax, ay = self._aim(tr, low)
+            if self._covered(self._parent_rect_at(ax, ay)) is not None:
+                continue                           # (a tornado zoom's nest does for it)
+            if self._auto_count() >= self.max_nests:
                 # full: a much higher ranked storm (a rotating one) takes the weakest automatic nest's place
                 old = [n for n in self._auto() if eng.t - n.placed_at >= SWAP_AFTER and eng.t >= n.hold_until]
                 weak = min(old, key=lambda n: n.rank, default=None)
                 if weak is None or rank[tr.id] < SWAP_RANK * max(weak.rank, 1e-6):
                     break
                 self.drop(weak, f"storm {tr.id} rotates harder (rank {rank[tr.id]:.0f} over {weak.rank:.0f})")
-            ax, ay = self._aim(tr, low)
             n = self.place(self._parent_rect_at(ax, ay), tr.id)
             if n is not None:
                 n.rank = rank[tr.id]

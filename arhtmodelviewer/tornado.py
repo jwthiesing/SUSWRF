@@ -206,7 +206,10 @@ class TornadoZoom:
             raise ValueError(f"this run's {eng.env.grid.label} grid is already the finest the tornado zoom makes: "
                              "use the 3-D view on it instead")
         ratios, dxs, verts = self._plan_levels(dx, self.detail)
-        self.size_km = self._fit_memory(have, ratios, dxs, verts, self.size_km)
+        per = eng.nest_cell_bytes()               # (the storm nests it takes over need no room of their own)
+        mine = [(lvl, lvl._storm_nest_under(lvl._parent_rect_at(self.x, self.y))) for lvl in have]
+        self.size_km = self._fit_memory(have, ratios, dxs, verts, self.size_km,
+                                        extra=sum(n.patch.rect.cells * len(lvl.env.z_h) * per for lvl, n in mine if n))
         sizes = [self.size_km * self.out ** (len(ratios) - 1 - i) for i in range(len(ratios))]
         from .nest import attach_level
         self.created = []

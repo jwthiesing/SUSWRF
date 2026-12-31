@@ -706,7 +706,7 @@ class Engine:
             from .nest import snapshot_patch
             for depth, lvl in enumerate(_tz._levels(self)):
                 for n in lvl.items:
-                    if n.pin is None:
+                    if n.pin is None or n.adopted:       # (one a zoom took over: it takes it again on the new grid)
                         d = n.patch.to_json()
                         snap = snapshot_patch(n.patch)
                         if snap is not None:
