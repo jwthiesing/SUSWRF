@@ -1008,9 +1008,10 @@ async function fetchSounding() {
     const d = await getJSON('/api/sounding/fetch', ask);
     await refreshLibraryLists();
     if (!await loadSounding({ file: d.path }, e => { throw e; })) return;
+    const syn = S.setup.synoptic;                         // (an HRRR run's start is its cycle's, synoptic.js)
+    if (!(syn && syn.on && syn.source === 'hrrr')) $('startTime').value = d.valid.slice(0, 16);
     if ($('sfMove').checked && d.lat != null) {
       $('lat0').value = d.lat.toFixed(2); $('lon0').value = d.lon.toFixed(2);       // (the storms keep their places around the centre)
-      $('startTime').value = d.valid.slice(0, 16);
       readSetupFromForm();
       if (!runActive()) await recenterSetup();
       renderLists(); renderPockets(); map.redraw();
