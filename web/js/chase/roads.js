@@ -14,8 +14,10 @@ const Roads = (() => {
   const RAISE = [0.55, 0.45, 0.32, 0.28, 0.22, 0.16, 0.10, 0.04];   // the road bed above the fields, m
   const BANK = [3.2, 2.8, 2.2, 1.9, 1.6, 1.3, 0.8, 0.5];            // the banks' width, m
   const CELL = 32;                                                   // the hash's cells, m
+  const PAD = 10;                                                    // the triangles of a round pad
   const FETCH_KM = 12, REFETCH_KM = 3.5, STEP = 10;                  // fetched box side, re-fetch distance, mesh step m
   const REBUILD_PENDING_MS = 12000;                                  // the most often a still-filling box is rebuilt
+  const SLICE_MS = 4, SLICE_FIRST_MS = 12;                           // built this long at a time (the first ones: nothing to drive on yet)
 
   const st = { origin: null, centre: null, segs: null, grid: new Map(), mesh: null, busy: false, pending: 0, n: 0,
                polys: [], gen: 0, lastTry: 0, terrain: null };
@@ -64,10 +66,11 @@ const Roads = (() => {
   }
 
   // ---------------------------------------------------------------- building
-  function build(roads, origin, terrain) {
+  // In steps (inSlices): a town's 12 km box is up to 0.1 s of work, which in one go held up the picture each time.
+  function* build(roads, origin, terrain) {
     // the segments, densified so the beds follow the terrain
-    const ax = [], ay = [], bx = [], by = [], cls = [], paved = [];
     const polys = [];
+    let n = 0, nv = 0;
     for (const [k, pv, xy] of roads) {
       const pts = [];
       for (let i = 0; i < xy.length; i += 2) {
@@ -82,15 +85,21 @@ const Roads = (() => {
       }
       if (pts.length < 2) continue;
       polys.push({ k, pv, pts });
-      for (let i = 1; i < pts.length; i++) {
-        ax.push(pts[i - 1][0]); ay.push(pts[i - 1][1]); bx.push(pts[i][0]); by.push(pts[i][1]); cls.push(k); paved.push(pv ? 1 : 0);
+      n += pts.length - 1; nv += (pts.length - 1) * 18 + 2 * PAD * 3;
+      yield;
+    }
+    const F = () => new Float64Array(n), ax = F(), ay = F(), bx = F(), by = F(), cls = new Uint8Array(n), paved = new Uint8Array(n);
+    const segs = { n, ax, ay, bx, by, cls, paved };
+    let q = 0;
+    for (const { k, pv, pts } of polys) {
+      for (let i = 1; i < pts.length; i++, q++) {
+        ax[q] = pts[i - 1][0]; ay[q] = pts[i - 1][1]; bx[q] = pts[i][0]; by[q] = pts[i][1]; cls[q] = k; paved[q] = pv ? 1 : 0;
       }
     }
-    const n = ax.length;
-    const segs = { n, ax: Float64Array.from(ax), ay: Float64Array.from(ay), bx: Float64Array.from(bx), by: Float64Array.from(by),
-                   cls: Uint8Array.from(cls), paved: Uint8Array.from(paved) };
+    yield;
     const grid = new Map();
     for (let s = 0; s < n; s++) {
+      if (!(s & 255)) yield;
       const r = HALF[cls[s]] + BANK[cls[s]] + 0.5;
       const i0 = Math.floor((Math.min(ax[s], bx[s]) - r) / CELL), i1 = Math.floor((Math.max(ax[s], bx[s]) + r) / CELL);
       const j0 = Math.floor((Math.min(ay[s], by[s]) - r) / CELL), j1 = Math.floor((Math.max(ay[s], by[s]) + r) / CELL);
@@ -103,11 +112,15 @@ const Roads = (() => {
     }
     // the mesh: per vertex x, y, z (m from the origin), u (across: -1..1 the carriageway, beyond on the banks),
     // v (m along), class, paved
-    const V = [];
-    const push = (x, y, z, u, v, k, pv) => V.push(x - origin[0], y - origin[1], z, u, v, k, pv);
+    const V = new Float32Array(nv * 7);
+    let w = 0;
+    const push = (x, y, z, u, v, k, pv) => {
+      V[w] = x - origin[0]; V[w + 1] = y - origin[1]; V[w + 2] = z; V[w + 3] = u; V[w + 4] = v; V[w + 5] = k; V[w + 6] = pv; w += 7;
+    };
     const zAt = (x, y, k, onBed) => terrain(x, y) + (onBed ? RAISE[k] + 0.02 * (6 - Math.min(k, 6)) * 0.1 : 0);
     // a quad strip across (a list of [offset m, u, on the bed]) along the polyline
     for (const { k, pv, pts } of polys) {
+      yield;
       const hw = HALF[k], bk = BANK[k];
       const across = [[-(hw + bk), -1 - bk / hw, false], [-hw, -1, true], [hw, 1, true], [hw + bk, 1 + bk / hw, false]];
       const rows = [];
@@ -138,7 +151,7 @@ const Roads = (() => {
       }
       // round pads at both ends: the junctions close up (the hash's distance to an end is round too)
       for (const e of [pts[0], pts[pts.length - 1]]) {
-        const z = zAt(e[0], e[1], k, true) - 0.004, N = 10;
+        const z = zAt(e[0], e[1], k, true) - 0.004, N = PAD;
         for (let j = 0; j < N; j++) {
           const a0 = 2 * Math.PI * j / N, a1 = 2 * Math.PI * (j + 1) / N;
           push(e[0], e[1], z, 0, -1, k, pv ? 1 : 0);
@@ -147,7 +160,20 @@ const Roads = (() => {
         }
       }
     }
-    return { segs, grid, verts: new Float32Array(V), polys };
+    yield;
+    return { segs, grid, verts: V, polys };
+  }
+
+  // a generator's work to its end, at most ms at a time with the page's frames in between (all at once in a hidden tab,
+  // whose timers wait a second each); its result
+  async function inSlices(work, ms) {
+    for (let t = performance.now(); ;) {
+      const r = work.next();
+      if (r.done) return r.value;
+      if (performance.now() - t < ms || document.hidden) continue;
+      await new Promise(go => setTimeout(go, 0));
+      t = performance.now();
+    }
   }
 
   // the roads around the car (world m): fetched when it has gone REFETCH_KM from the last fetch's centre, and
@@ -171,7 +197,7 @@ const Roads = (() => {
       if (far || grown || terrain !== st.terrain) {
         st.lastBuild = now;
         const origin = [Math.round(x), Math.round(y)];
-        const out = build(d.roads, origin, terrain);
+        const out = await inSlices(build(d.roads, origin, terrain), st.segs ? SLICE_MS : SLICE_FIRST_MS);
         Object.assign(st, { origin, segs: out.segs, grid: out.grid, polys: out.polys, n: d.roads.length, terrain });
         st.mesh = out.verts; st.gen++;
         if (done) done();
