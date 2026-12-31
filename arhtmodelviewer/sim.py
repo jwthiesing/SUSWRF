@@ -4665,6 +4665,7 @@ class Simulation:
         for p in eng.patches:
             self._checkpoint()
             prods = made[p.id] = products.patch_products(p, fields_cache.get(p.id))
+            self._frame_owned(p, prods)
             meta = p.to_json()
             metas.append(meta)
             for name, arr in prods.items():
@@ -4742,11 +4743,25 @@ class Simulation:
                 keep.append(f)
             self.frames = keep
 
+    def _frame_owned(self, p, prods) -> None:
+        """Where patches overlap, the map shows each cell once, from the patch that owns it (overlap.py): drawn from
+        both, a half see-through colour came out twice as strong, and the other patch's cells showed under a nest."""
+        eng = self.engine
+        own = eng._ovl.owned_mask(p) if eng._overlaps_now() else None
+        if own is None:
+            return
+        import cupy as cp
+        other = ~cp.asnumpy(own)
+        for arr in prods.values():
+            if arr.shape == other.shape:
+                arr[other] = 0
+
     def _frame_nests(self, fields_cache, made, per):
         """The refinement nests' products on their own (finer) cells, after their parents' so the page draws them
         on top: each nest without its boundary frame (driven by the parent), trimmed to whole parent cells, and
-        those parent cells blanked so the coarse grid doesn't show through where the nest has no echo.  Outer
-        levels first, so an inner nest blanks its outer nest's codes before they are packed."""
+        those cells blanked, in its parent and in any other grid of that level over the same ground, so no coarse
+        grid shows through where the nest has no echo.  Outer levels first, so an inner nest blanks its outer
+        nest's codes before they are packed."""
         from . import okubo
         from .nest import iter_levels
         for lv in iter_levels(self.engine.nests):           # (outer levels first)
@@ -4769,6 +4784,7 @@ class Simulation:
                 made[n.patch.id] = prods
                 dxn = n.patch.env.grid.dx
                 pa = made[par.id]
+                under = [g for g in lv._parents() if g.id in made]
                 metas = {}
                 for name, arr in prods.items():
                     if name not in pa:
@@ -4784,8 +4800,10 @@ class Simulation:
                         meta.update(x0=meta["x0"] + f * dxn, y0=meta["y0"] + f * dxn, x1=meta["x1"] - f * dxn,
                                     y1=meta["y1"] - f * dxn, nx=meta["nx"] - 2 * f, ny=meta["ny"] - 2 * f,
                                     nest=getattr(n.patch, "nest_level", 1), dx=dxn)
-                    a0, b0 = pr.i0 + q - par.rect.i0, pr.j0 + q - par.rect.j0
-                    pa[name][b0:b0 + pr.ny - 2 * q, a0:a0 + pr.nx - 2 * q] = 0
+                    for g in under:
+                        a0, b0 = pr.i0 + q - g.rect.i0, pr.j0 + q - g.rect.j0
+                        if name in made[g.id]:
+                            made[g.id][name][max(b0, 0):max(b0 + pr.ny - 2 * q, 0), max(a0, 0):max(a0 + pr.nx - 2 * q, 0)] = 0
                     per.setdefault(name, []).append((metas[q], arr[f:arr.shape[0] - f, f:arr.shape[1] - f]))
 
     def _yield_wanted(self) -> bool:

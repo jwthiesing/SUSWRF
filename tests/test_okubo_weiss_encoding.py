@@ -104,6 +104,41 @@ class OnThePage(unittest.TestCase):
                 want[10 + q:26 - q, 10 + q:26 - q] = True
                 np.testing.assert_array_equal(gone, want)
 
+    def test_a_nest_hides_every_grid_under_it(self):
+        """Overlapping patches: the ones that are not the nest's parent showed through it."""
+        from arhtmodelviewer import sim
+        from arhtmodelviewer.patch import Rect
+        json_ = lambda: dict(x0=0.0, y0=0.0, x1=1.0, y1=1.0, nx=32, ny=32)
+        patch = types.SimpleNamespace(id=9, env=types.SimpleNamespace(grid=types.SimpleNamespace(dx=250.0)), nest_level=1, to_json=json_)
+        nest = types.SimpleNamespace(id=9, ratio=2, patch=patch, parent_rect=lambda: Rect(10, 10, 16, 16))
+        grids = [types.SimpleNamespace(id=1, rect=Rect(0, 0, 40, 40)), types.SimpleNamespace(id=2, rect=Rect(15, 5, 40, 40)),
+                 types.SimpleNamespace(id=3, rect=Rect(60, 60, 10, 10)), types.SimpleNamespace(id=4, rect=Rect(-30, -30, 20, 20))]
+        level = types.SimpleNamespace(items=[nest], inner=None, _parents=lambda: grids)
+        made = {g.id: {"vort": np.ones((g.rect.ny, g.rect.nx), np.uint8)} for g in grids}
+        with mock.patch.object(sim.products, "patch_products", lambda *a: {"vort": np.full((32, 32), 2, np.uint8)}):
+            sim.Simulation._frame_nests(types.SimpleNamespace(engine=types.SimpleNamespace(nests=level)), {}, made, {})
+        for g in grids:
+            jj, ii = np.mgrid[g.rect.j0:g.rect.j1, g.rect.i0:g.rect.i1]
+            np.testing.assert_array_equal(made[g.id]["vort"] == 0, (ii >= 11) & (ii < 25) & (jj >= 11) & (jj < 25), str(g.id))
+
+    def test_overlapping_patches_are_drawn_once(self):
+        from arhtmodelviewer import sim
+        from arhtmodelviewer.overlap import Overlaps
+        from arhtmodelviewer.patch import Rect
+        ps = [types.SimpleNamespace(id=k, rect=Rect(*r)) for k, r in ((1, (0, 0, 40, 40)), (2, (20, 10, 40, 40)), (3, (20, 10, 40, 40)))]
+        ov = Overlaps()
+        ov.refresh(ps)
+        eng = types.SimpleNamespace(_ovl=ov, _overlaps_now=lambda: True)
+        shown = np.zeros((60, 70), int)
+        for p in ps:
+            codes = {"cref": np.ones((p.rect.ny, p.rect.nx), np.uint8)}
+            sim.Simulation._frame_owned(types.SimpleNamespace(engine=eng), p, codes)
+            shown[p.rect.j0:p.rect.j1, p.rect.i0:p.rect.i1] += codes["cref"]
+        want = np.zeros((60, 70), int)
+        for p in ps:
+            want[p.rect.j0:p.rect.j1, p.rect.i0:p.rect.i1] = 1
+        np.testing.assert_array_equal(shown, want)
+
     def test_a_nest_that_is_all_boundary_zone_leaves_the_outer_grid(self):
         outer, per, _ = self.nested(4, 3)
         self.assertIn("vort", per)
