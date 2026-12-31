@@ -15,7 +15,8 @@ def text(rows, header="", sep=","):
 
 class Misread(unittest.TestCase):
     def test_wind_components(self):
-        for t in (text(UV, "p,z,T,Td,u,v\n"), text(UV, "p z T Td u v\n", " "), text(UV, "pres,hght,temp,dwpt,u(kt),v(kt)\n")):
+        for t in (text(UV, "p,z,T,Td,u,v\n"), text(UV, "p z T Td u v\n", " "), text(UV, "pres,hght,temp,dwpt,u(kt),v(kt)\n"),
+                  *(text(UV, f"p,z,T,Td,{h}\n") for h in ("u_wind,v_wind", "U-wind,V-wind", "uwnd,vwnd", "wind_u,wind_v"))):
             snd.parse_any(t)                                   # it loads, as before
             self.assertIn("u and v", snd.misread(t))
 
@@ -25,6 +26,12 @@ class Misread(unittest.TestCase):
     def test_other_order(self):
         t = text([(r[0], r[1], r[2], r[3], r[5], r[4]) for r in ROWS], "p,z,T,Td,wspd,wdir\n")
         self.assertIn("another order", snd.misread(t))
+        t = text([(k, *r) for k, r in enumerate(ROWS)], "time,p,z,T,Td,wdir,wspd\n")
+        self.assertIn("another order", snd.misread(t))
+
+    def test_a_title_is_no_wind(self):
+        self.assertIsNone(snd.misread("%TITLE%\nKOUN 26 04 2011 35.23 -97.46\n%RAW%\n" + text(ROWS) + "\n%END%"))
+        self.assertIsNone(snd.misread(text([(*r, 1, 2) for r in ROWS], "p,z,T,Td,wdir,wspd,u,v\n")))
 
     def test_what_works_is_left_alone(self):
         missing = [(*r[:4], m, m) for r, m in zip(ROWS, (-999, -9999., 999))] + ROWS

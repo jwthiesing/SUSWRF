@@ -1,6 +1,6 @@
 """The accuracy check of the Mac's GPU (metal/check.py, verify.py, record.py) on small kernels of its own: that it finds wrong results, and only
 those.  The check itself, on a storm: python -m arhtmodelviewer.metal.check (docs/METAL.md); with real kernels made wrong: ... --fault KERNEL:FIELD:skip"""
-import logging, os, sys, tempfile, unittest
+import logging, os, sys, tempfile, time, unittest
 from pathlib import Path
 if sys.platform != "darwin":
     raise unittest.SkipTest("for a Mac")
@@ -152,10 +152,16 @@ class Wrong(unittest.TestCase):
         self.assertEqual(record.failed(), {})
 
     def test_a_check_that_cannot_finish_is_not_tried_for_ever(self):
-        record.stopped()
+        record.begun()                                         # (no result ever comes: also what a frozen Mac leaves)
         self.assertIsNotNone(record.why_due())
-        record.stopped()
+        record.begun()
+        record.put_off()                                       # (Ctrl+C: does not count)
+        self.assertIsNotNone(record.why_due())
+        record.begun()
         self.assertIsNone(record.why_due())
+        old = time.time() - record.REST - 60
+        os.utime(record.path(), (old, old))
+        self.assertIsNotNone(record.why_due())
 
     def test_a_kernel_never_checked(self):
         record.save(dict(kernels={"two": dict(status="ok")}, failed={}))

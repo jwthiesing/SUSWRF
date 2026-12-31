@@ -11,6 +11,7 @@ import time
 from . import CACHE, HERE
 
 _CODE = ("cu2msl.py", "shim.metal", "soft64.metal", "translate.py", "kernels.py", "ops.py", "verify.py", "runtime/metal_rt.mm")
+REST = 3 * 86400.0                                                          # s until a check that did not finish twice is tried again
 _PARTS = None
 _FAILED = None
 
@@ -70,7 +71,7 @@ def newest() -> dict | None:
 def why_due() -> str | None:
     """Why the check has to run, or None."""
     d = load()
-    if d is not None and (not d.get("partial") or d.get("stopped", 0) >= 2):    # (twice without a result: not at every start)
+    if d is not None and (not d.get("partial") or d.get("stopped", 0) >= 2 and time.time() - path().stat().st_mtime < REST):    # (twice without a result: not at every start)
         return None
     old = newest()
     if old is None or d is not None:
@@ -100,11 +101,19 @@ def failed() -> dict:
     return _FAILED
 
 
-def stopped() -> None:
-    """The check did not finish."""
+def begun() -> None:
+    """The check begins.  It counts as not finished until save() has its result: a freeze or a restart of the Mac tells nobody."""
     d = load() or dict(kernels={}, failed=dict(failed()), partial=True)
     if d.get("partial"):
-        save(dict(d, stopped=d.get("stopped", 0) + 1))
+        n = d.get("stopped", 0)
+        save(dict(d, stopped=n + 1, before=n))
+
+
+def put_off() -> None:
+    """The user stopped the check (Ctrl+C): this try does not count."""
+    d = load()
+    if d and d.get("partial") and "before" in d:
+        save(dict(d, stopped=d["before"]))
 
 
 def add(name: str, why: str | None) -> None:

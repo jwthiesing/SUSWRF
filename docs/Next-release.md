@@ -21,8 +21,23 @@
 - A new storm volume is prepared over several frames, so there is less stutter once a second.
 - On a computer that is far too slow, quality drops faster. After a step up that did not hold, it waits longer before the next one.
 - Browsers that don't report the GPU's time now lower the quality too when they are slow.
+- In browsers that don't report the GPU's time (Firefox, Safari), one or two hitches no longer lower the picture's resolution, and a frame limit above the screen's own rate no longer does either.
+- Once a computer has kept up again for 30 seconds, the resolution also comes back quickly after the next dip. Picking a Resolution starts it again at full detail.
 - Smoke, flames, sparks and the fire's glow no longer show through a tornado, its dust, rain or cloud in front of them.
 - With Temporal clouds off, storms no longer show stray white specks at cloud edges.
+
+### Soundings from the internet
+
+- In the Atmosphere tab, **Weather balloon or forecast (internet)** gets a real sounding by station and time: balloons from past decades, or the newest HRRR, RAP or GFS forecast at an airport. It is kept in the library under Imported.
+
+### GR2Analyst
+
+- **Share with other computers and Parallels**, in the Radar tab, lets GR2Analyst on another computer or in a virtual machine poll the run. Starting with `--lan` is no longer needed. They get the feeds, not the controls of your runs.
+- The Radar tab's GR2Analyst section can add, switch and remove the simulated radars while a run is going.
+- The station plots (`metars.txt`) now follow the radar loop, show only stations inside the model's domain at that time, and are larger on high-DPI screens.
+- In runs faster than real time, warnings and station plots no longer jump back and forth along GR2Analyst's loop.
+- Wind barbs for strong winds no longer run past the station.
+- 1,749 state mesonet sites join the airports, among them the Oklahoma, West Texas and Kansas mesonets. On the map, zoom in to see them.
 
 ### Microphysics, on every system
 
@@ -34,6 +49,12 @@
 ### Soundings
 
 - Loading a table with other columns than the viewer reads, such as SounderPy's CSV, now shows a warning. Its winds were wrong without a message. SounderPy's SHARPpy and CM1 files load correctly.
+
+### Starting and stopping, on every system
+
+- With `--lan`, GR2Analyst and the phone remote on another computer work again. Since 3.4.11 the app refused them, because it took every request from the network for one from the internet link.
+- Ctrl+C in the window now gives the app up to 35 seconds to save the run. Before, it was cut off at once and could lose the last two minutes.
+- A computer that wakes from sleep no longer risks having its run stopped as "not advancing".
 
 ### Known limits
 

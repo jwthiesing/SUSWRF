@@ -23,6 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 
+LONGEST = 1800                     # s: a check that takes longer hangs
 PER = 2                            # launches checked of each kernel text in each part of the run
 
 
@@ -164,8 +165,8 @@ def faults(wanted):
     from . import translate
     real = translate.spec
 
-    def spec(code, options, name, spill=False):
-        d = real(code, options, name, spill)
+    def spec(code, options, name, spill=False, tables=None):
+        d = real(code, options, name, spill, tables)
         if name in wanted:
             d = dict(d, msl=broken(d["msl"], *wanted[name]))
         return d
@@ -251,7 +252,7 @@ def run(wanted=None, say=print, suites=()) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m arhtmodelviewer.metal.check", description=__doc__.split("\n\n")[0])
     ap.add_argument("--if-due", action="store_true", help="only when macOS, the GPU or the model's version changed since the last check")
-    ap.add_argument("--again", action="store_true", help="with --if-due: also when it did not finish the last two times")
+    ap.add_argument("--again", action="store_true", help="with --if-due: also when it did not finish the last two times, or found kernels wrong")
     ap.add_argument("--show", action="store_true", help="print the last result")
     ap.add_argument("--quiet", action="store_true", help="no table of all kernels")
     ap.add_argument("--suite", action="append", default=[], metavar="ID", help="also a storm with this physics suite (its kernels are not checked otherwise)")
@@ -267,6 +268,8 @@ def main(argv=None) -> int:
     halfway = why is None and record.load().get("partial")
     if halfway and a.again:
         why = "it did not finish before"
+    elif a.again and why is None and record.failed():
+        why = "some kernels were wrong the last time"
     if a.show or a.if_due and why is None:
         d = record.load() or record.newest()
         if a.show:
@@ -280,11 +283,19 @@ def main(argv=None) -> int:
             print("the Metal backend is not active")
             return 2
         env = dict(os.environ, ARHTMODELVIEWER_BACKEND="metal")
-        code = subprocess.run([sys.executable, "-m", "arhtmodelviewer.metal.check", *(sys.argv[1:] if argv is None else argv)], env=env).returncode
+        try:
+            code = subprocess.run([sys.executable, "-m", "arhtmodelviewer.metal.check", *(sys.argv[1:] if argv is None else argv)], env=env,
+                                  timeout=None if a.suite or a.fault else LONGEST).returncode
+        except subprocess.TimeoutExpired:
+            print(f"\nThe check did not finish in {LONGEST / 60:.0f} minutes.")
+            return 2
+        except KeyboardInterrupt:
+            code = -2
+        if code in (-2, 130):
+            record.put_off()
+            return 130
         if code < 0:                                                        # (the GPU took the whole process down)
             print(f"\nThe check was ended by signal {-code}.")
-            if not a.fault:
-                record.stopped()
             return 2
         return code
     if a.suite:                                                             # (and the check of a storm without one stays the one on record)
@@ -295,14 +306,14 @@ def main(argv=None) -> int:
         wanted[k] = (field, how)
     print("Checking the GPU's results against the processor's" + (f" ({why})" if why else "") + ("; faults put in on purpose" if wanted else ""), flush=True)
     logging.getLogger("arhtmodelviewer").setLevel(logging.ERROR)
+    if not wanted:
+        record.begun()
     try:
         d = run(wanted, lambda x: print("  " + x, flush=True), a.suite)
     except Exception as e:                  # noqa: BLE001 - whatever stopped it: say so, and keep what is known
         import traceback
         traceback.print_exc()
         print(f"\nThe check did not finish: {type(e).__name__}: {e}")
-        if not wanted:
-            record.stopped()
         return 2
     if wanted:
         d.update(parts=record.parts(), when=time.strftime("%Y-%m-%d %H:%M"))

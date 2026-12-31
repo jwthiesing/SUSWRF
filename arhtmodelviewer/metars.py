@@ -1,4 +1,4 @@
-"""Simulated METARs at the real ASOS / AWOS sites (data/metar/stations.csv) around the run.
+"""Simulated METARs at the real ASOS / AWOS sites (data/metar/stations.csv) and state mesonet sites (mesonet.csv) around the run.
 
 Every SAMPLE_EVERY s of model time each station reads its lowest model level: the patch cell it stands in,
 else the environment (the reference column plus the air masses of the run's fronts / synoptic weather).
@@ -22,6 +22,7 @@ from __future__ import annotations
 import csv
 import math
 import struct
+import time
 import zlib
 from collections import deque
 from pathlib import Path
@@ -33,6 +34,7 @@ from .sounding import G, KAPPA, P0
 RD = 287.04
 KT = 0.514444
 STATIONS_CSV = Path(__file__).resolve().parent.parent / "data" / "metar" / "stations.csv"
+MESONET_CSV = STATIONS_CSV.with_name("mesonet.csv")
 
 OBS_EVERY = 600.0          # s between observations
 SAMPLE_EVERY = 10.0        # s between samples of the wind and the rain
@@ -52,12 +54,16 @@ _STATIONS = None
 
 
 def stations() -> dict:
-    """The METAR sites: {"icao", "name", "country": lists, "lat", "lon", "elev": arrays}."""
+    """The METAR sites, then the mesonets': {"icao", "name", "country", "network" ("" for a METAR site): lists, "lat", "lon", "elev": arrays}."""
     global _STATIONS
     if _STATIONS is None:
-        rows = list(csv.DictReader(open(STATIONS_CSV, encoding="utf-8")))
+        with open(STATIONS_CSV, encoding="utf-8") as f:
+            rows = [dict(r, network="") for r in csv.DictReader(f)]
+        if MESONET_CSV.is_file():
+            with open(MESONET_CSV, encoding="utf-8") as f:
+                rows += [dict(r, icao=r["id"], country="US") for r in csv.DictReader(f)]
         _STATIONS = {"icao": [r["icao"] for r in rows], "name": [r["name"] for r in rows],
-                     "country": [r["country"] for r in rows],
+                     "country": [r["country"] for r in rows], "network": [r["network"] for r in rows],
                      "lat": np.array([float(r["lat"]) for r in rows]), "lon": np.array([float(r["lon"]) for r in rows]),
                      "elev": np.array([float(r["elev"]) for r in rows])}
     return _STATIONS
@@ -129,6 +135,7 @@ class MetarNet:
         self.sim = sim
         self.st = {}               # icao -> _Station taking part
         self.snaps = []            # (t, [obs, ...]) of every observation time
+        self.within = []           # (t, the stations inside the run's grids from then on), at every change
         self.next_sample = None
         self.next_obs = None
         self.version = 0
@@ -270,6 +277,9 @@ class MetarNet:
         if not sts:
             return
         where = self._where(sts)
+        inside = frozenset(where)
+        if not self.within or self.within[-1][1] != inside:
+            self.within.append((t, inside))
         vals = {}
         by_patch = {}
         for s in sts:
@@ -487,6 +497,11 @@ class MetarNet:
             rmk.append(f"T{tg(t_c)}{tg(td_c)}")
             metar = (f"METAR {s.icao} {stamp} AUTO {wtxt} {_vis_text(vis)} " + (" ".join(wx) + " " if wx else "")
                      + f"{sky} {_tc(t_c)}/{_tc(td_c)} A{int(round(alt * 100.0)):04d} RMK " + " ".join(rmk))
+            net = stations()["network"][s.i]
+            if net:                                             # a mesonet has no ceilometer or weather sensor, and sends no METAR
+                wx, layers, tops = [], [], None
+                metar = (f"{net} {s.icao} {stamp} WIND {wtxt} T {t_c * 1.8 + 32:.0f}F TD {td_c * 1.8 + 32:.0f}F RH {rel_humidity(t_c, td_c):.0f}% "
+                         f"SLP {slp:.1f} RAIN 1H {p1h:.2f}")
             near_tor = None
             for c in tors:
                 d = math.hypot(c.x - s.x, c.y - s.y) / 1000.0
@@ -558,7 +573,7 @@ class MetarNet:
             s = self.st.get(o["icao"])
             if s is None:
                 continue
-            out.append({"icao": o["icao"], "name": S["name"][s.i], "us": S["country"][s.i] == "US", "x": s.x, "y": s.y,
+            out.append({"icao": o["icao"], "name": S["name"][s.i], "net": S["network"][s.i], "us": S["country"][s.i] == "US", "x": s.x, "y": s.y,
                         "dir": o["dir"], "kt": o["kt"], "gust": o["gust"], "t_c": o["t_c"], "td_c": o["td_c"],
                         "wx": o["wx"], "sky": o["sky"][0][0] if o["sky"] else "CLR"})
         return {"t": snap[0], "stations": out}
@@ -573,50 +588,95 @@ class MetarNet:
         if not hist:
             return None
         best = max(hist, key=lambda o: o["best"][0])["best"]
-        return {"icao": icao, "name": S["name"][s.i], "lat": float(S["lat"][s.i]), "lon": float(S["lon"][s.i]),
+        return {"icao": icao, "name": S["name"][s.i], "net": S["network"][s.i], "lat": float(S["lat"][s.i]), "lon": float(S["lon"][s.i]),
                 "elev": float(S["elev"][s.i]), "us": S["country"][s.i] == "US", "model_ground": float(self.sim.env.sounding.zsfc) + s.hg,
                 "start_ms": self.sim.start_ms, "latest": hist[-1], "history": hist[::-1][:36], "best": best}
 
-    def placefile(self, icon_url: str, refresh: int = 10) -> str:
-        snap = self.snapshot()
-        lines = _header(icon_url, refresh)
-        if snap is None:
-            return "\n".join(lines) + "\n"
-        S = stations()
-        for o in snap[1]:
-            s = self.st.get(o["icao"])
-            if s is None:
+    def _spans(self, frames, now: float) -> list:
+        """[(observations, from, to)]: which to draw over which radar frame, only of stations inside the run's grids both then and when observed.  ``frames``: [(the time a volume has in GR2Analyst, the
+        model time it ends at)], oldest first.  Without any, the newest observation all the time."""
+        snaps = list(self.snaps)
+        if not snaps:
+            return []
+        within = list(self.within)
+
+        def seen(snap, t):
+            inside = next((q[1] for q in reversed(within) if q[0] <= t + 1.0), frozenset())
+            return [o for o in snap[1] if o["in_storm"] and o["icao"] in inside]
+        if not frames:
+            return [(seen(snaps[-1], math.inf), None, None)]
+        out = []
+        for k, (shown, t) in enumerate(frames):
+            snap = next((q for q in reversed(snaps) if q[0] <= t + 1.0), None)
+            end = frames[k + 1][0] if k + 1 < len(frames) else now + 86400.0       # (the newest stays until the next is fetched)
+            if snap is None or end <= shown:
                 continue
-            us = S["country"][s.i] == "US"
-            f = (lambda c: c * 9.0 / 5.0 + 32.0) if us else (lambda c: c)
-            hover = o["metar"].replace('"', "'") + "\\n" + S["name"][s.i].replace('"', "'")
-            if o["best"][0] >= 1:
-                hover += f"\\nRun-max gust {o['best'][0]:.0f} kt"
-            k = 1 if o["kt"] == 0 and not o["gust"] else min(2 + int(round(o["kt"] / 5.0)), N_ICONS)
-            lines += [f"Object: {S['lat'][s.i]:.4f},{S['lon'][s.i]:.4f}", "Threshold: 250",
-                      f'Icon: 0,0,{o["dir"] % 360},1,{k},"{hover}"',
-                      "Color: 255 90 90", f'Text: -14, 9, 1, "{f(o["t_c"]):.0f}"',
-                      "Color: 90 230 90", f'Text: -14, -9, 1, "{f(o["td_c"]):.0f}"']
-            if o["gust"]:
-                lines += ["Color: 255 190 60", f'Text: 16, 9, 1, "G{o["gust"]}"']
-            if o["wx"]:
-                lines += ["Color: 120 200 255", f'Text: -30, 0, 1, "{o["wx"].split()[0]}"']
-            lines.append("End:")
+            obs = seen(snap, t)
+            if out and [id(o) for o in out[-1][0]] == [id(o) for o in obs]:
+                out[-1][2] = end
+            else:
+                out.append([obs, shown, end])
+        return [tuple(q) for q in out[-MAX_SPANS:]]
+
+    def placefile(self, icon_url: str, refresh: int = 10, dpi: float = 96.0, frames=()) -> str:
+        """The station plots for GR2Analyst, each observation over the radar frames of its time; ``dpi``: of the screen it says it draws on."""
+        size = icon_size(dpi)
+        k = size / ICON
+        lines = _header(icon_url, refresh, size)
+        S = stations()
+        iso = lambda e: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e))
+        px = lambda v: int(round(v * k))
+        for obs, begin, end in self._spans(frames, time.time()):
+            if begin is not None:
+                lines.append(f"TimeRange: {iso(begin)} {iso(end)}")
+            for o in obs:
+                s = self.st.get(o["icao"])
+                if s is None:
+                    continue
+                us = S["country"][s.i] == "US"
+                f = (lambda c: c * 9.0 / 5.0 + 32.0) if us else (lambda c: c)
+                hover = o["metar"].replace('"', "'") + "\\n" + S["name"][s.i].replace('"', "'")
+                if o["best"][0] >= 1:
+                    hover += f"\\nRun-max gust {o['best'][0]:.0f} kt"
+                icon = 1 if o["kt"] == 0 and not o["gust"] else min(2 + int(round(o["kt"] / 5.0)), N_ICONS)
+                lines += [f"Object: {S['lat'][s.i]:.4f},{S['lon'][s.i]:.4f}", f"Threshold: {MESONET_NM if S['network'][s.i] else 250}",
+                          f'Icon: 0,0,{o["dir"] % 360},1,{icon},"{hover}"',
+                          "Color: 255 90 90", f'Text: {px(-14)}, {px(9)}, 1, "{f(o["t_c"]):.0f}"',
+                          "Color: 90 230 90", f'Text: {px(-14)}, {px(-9)}, 1, "{f(o["td_c"]):.0f}"']
+                if o["gust"]:
+                    lines += ["Color: 255 190 60", f'Text: {px(16)}, {px(9)}, 1, "G{o["gust"]}"']
+                if o["wx"]:
+                    lines += ["Color: 120 200 255", f'Text: {px(-30)}, 0, 1, "{o["wx"].split()[0]}"']
+                lines.append("End:")
         return "\n".join(lines) + "\n"
 
 
-def _header(icon_url: str, refresh: int) -> list:
-    return ["; Atmos-WRF: simulated METARs (wind barbs, temperature, dewpoint)",
+MAX_SPANS = 30             # observation times in a placefile: as many as the feed lists volumes
+MESONET_NM = 120           # mesonet plots show from this close (the airports' from 250): there are many, and close together
+
+
+def icon_size(dpi) -> int:
+    """The icons' pixels for a screen of this many dots an inch: ICON at 96, up to three times that."""
+    try:
+        k = float(dpi) / 96.0
+    except (TypeError, ValueError):
+        k = 1.0
+    return ICON if not 1.0 < k < 100.0 else int(round(min(k, 3.0) * ICON / 16.0)) * 16
+
+
+def _header(icon_url: str, refresh: int, size: int | None = None) -> list:
+    size = size or ICON
+    return ["; Atmos-WRF: simulated METARs and mesonet observations (wind barbs, temperature, dewpoint)",
             "Title: Atmos-WRF METARs", f"RefreshSeconds: {int(refresh)}", "Threshold: 999",
-            f'IconFile: 1, {ICON}, {ICON}, {ICON // 2}, {ICON // 2}, "{icon_url}"', 'Font: 1, 11, 1, "Arial"']
+            f'IconFile: 1, {size}, {size}, {size // 2}, {size // 2}, "{icon_url}"', f'Font: 1, {round(11 * size / ICON)}, 1, "Arial"']
 
 
-def empty_placefile(icon_url: str, refresh: int = 10) -> str:
-    return "\n".join(_header(icon_url, refresh)) + "\n"
+def empty_placefile(icon_url: str, refresh: int = 10, dpi: float = 96.0) -> str:
+    return "\n".join(_header(icon_url, refresh, icon_size(dpi))) + "\n"
 
 
 # ------------------------------------------------------------------ the wind barb icons
-ICON = 64
+ICON = 112
 N_ICONS = 42          # 1: calm, 2: 0-2 kt (a bare staff), k: 5 (k - 2) kt
 
 
@@ -644,13 +704,41 @@ def _triangle(img, p, val):
     img[inside] = np.maximum(img[inside], val)
 
 
-def _barb(kt: int, calm: bool, ss: int = 4) -> np.ndarray:
-    """One icon (ICON x ICON RGBA): a white barb with a dark edge pointing north from the centre (the
+def _marks(kt: int) -> tuple:
+    """(the staff's length, [(how far from the station, 50, 10 or 5 kt)] from the staff's end in), in pixels of the plain size.  The staff grows
+    outward with what it carries, so nothing comes nearer to the station than FOOT."""
+    left = int(round(kt / 5.0)) * 5
+    marks, y = [], 0.0
+    while left >= 50:
+        marks.append((y, 50))
+        y += 8.0
+        left -= 50
+    y += 1.5 if marks else 0.0
+    while left >= 10:
+        marks.append((y, 10))
+        y += 4.5
+        left -= 10
+    if left:
+        marks.append((y or 4.5, 5))              # a lone half feather sits one step down the staff
+    ends = [y + (6.0 if v == 50 else 0.0) for y, v in marks]
+    k = min(1.0, (LONGEST - FOOT) / max(ends + [1.0]))
+    staff = max(24.0, FOOT + k * max(ends + [0.0]))
+    return staff, [(staff - k * y, v) for y, v in marks]
+
+
+FOOT, LONGEST = 8.0, 49.0       # the free staff next to the station; the longest staff an icon holds, with its feathers' lean
+
+
+def _barb(kt: int, calm: bool, size: int = ICON) -> np.ndarray:
+    """One icon (size x size RGBA): a white barb with a dark edge pointing north from the centre (the
     placefile turns it by the wind's direction), feathers on the clockwise side as in the northern
     hemisphere's station plots: a pennant 50 kt, a feather 10, a half feather 5."""
-    n = ICON * ss
+    fine = 4 if size <= ICON else 2
+    n = size * fine
+    ss = n / ICON                                # samples a pixel of the plain size
     c = n / 2.0
-    staff, gap, feather, pen_h = 24 * ss, 4.5 * ss, 12 * ss, 6 * ss
+    feather, pen_h = 12 * ss, 6 * ss
+    staff, marks = _marks(kt)
     lean = math.radians(65)                      # the feathers' angle off the staff
     fx, fy = math.sin(lean), -math.cos(lean)
 
@@ -660,26 +748,18 @@ def _barb(kt: int, calm: bool, ss: int = 4) -> np.ndarray:
             r = np.hypot(xx - c, yy - c)
             np.maximum(img, np.clip(wid / 2 + 0.5 - abs(r - 5 * ss), 0, 1), out=img)
             return
-        top = c - staff
-        _segment(img, (c, c), (c, top), wid, 1.0)
+        _segment(img, (c, c), (c, c - staff * ss), wid, 1.0)
         np.maximum(img, np.clip(2.2 * ss + wid / 2 - np.hypot(xx - c, yy - c), 0, 1), out=img)
-        left = int(round(kt / 5.0)) * 5
-        y = top
-        while left >= 50:
-            tip = (c + feather * fx, y + feather * fy * 0.15)
-            _triangle(img, [(c, y), (c, y + pen_h), tip], 1.0)
-            _segment(img, (c, y), tip, wid, 1.0)
-            _segment(img, (c, y + pen_h), tip, wid, 1.0)
-            y += pen_h + 2 * ss
-            left -= 50
-        while left >= 10:
-            _segment(img, (c, y), (c + feather * fx, y + feather * fy), wid, 1.0)
-            y += gap
-            left -= 10
-        if left >= 5:
-            if y == top:                         # a lone half feather sits one step down the staff
-                y += gap
-            _segment(img, (c, y), (c + 0.55 * feather * fx, y + 0.55 * feather * fy), wid, 1.0)
+        for up, v in marks:
+            y = c - up * ss
+            if v == 50:
+                tip = (c + feather * fx, y + feather * fy * 0.15)
+                _triangle(img, [(c, y), (c, y + pen_h), tip], 1.0)
+                _segment(img, (c, y), tip, wid, 1.0)
+                _segment(img, (c, y + pen_h), tip, wid, 1.0)
+            else:
+                f = feather if v == 10 else 0.55 * feather
+                _segment(img, (c, y), (c + f * fx, y + f * fy), wid, 1.0)
 
     edge = np.zeros((n, n))
     ink = np.zeros((n, n))
@@ -688,24 +768,23 @@ def _barb(kt: int, calm: bool, ss: int = 4) -> np.ndarray:
     a = np.maximum(edge * 0.85, ink)
     rgb = np.repeat(ink[..., None] * 255.0 + (1 - ink[..., None]) * 15.0, 3, axis=2)
     out = np.concatenate([rgb, a[..., None] * 255.0], axis=2)
-    out = out.reshape(ICON, ss, ICON, ss, 4).mean(axis=(1, 3))
+    out = out.reshape(size, fine, size, fine, 4).mean(axis=(1, 3))
     return np.rint(out).astype(np.uint8)
 
 
-_SHEET = None
+_SHEET = {}
 
 
-def barb_sheet() -> bytes:
+def barb_sheet(size: int = ICON) -> bytes:
     """The placefile's icon sheet (PNG): icon 1 calm, icon k >= 2 the barb of 5 (k - 2) kt, 8 a row."""
-    global _SHEET
-    if _SHEET is None:
+    if size not in _SHEET:
         cols = 8
         rows = -(-N_ICONS // cols)
-        sheet = np.zeros((rows * ICON, cols * ICON, 4), np.uint8)
+        sheet = np.zeros((rows * size, cols * size, 4), np.uint8)
         for k in range(1, N_ICONS + 1):
-            ic = _barb(5 * (k - 2), calm=(k == 1))
+            ic = _barb(5 * (k - 2), calm=(k == 1), size=size)
             r, q = divmod(k - 1, cols)
-            sheet[r * ICON:(r + 1) * ICON, q * ICON:(q + 1) * ICON] = ic
+            sheet[r * size:(r + 1) * size, q * size:(q + 1) * size] = ic
         h, w = sheet.shape[:2]
         raw = np.zeros((h, 1 + 4 * w), np.uint8)
         raw[:, 1:] = sheet.reshape(h, 4 * w)
@@ -713,6 +792,6 @@ def barb_sheet() -> bytes:
         def chunk(tag, data):
             return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
-        _SHEET = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+        _SHEET[size] = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
                   + chunk(b"IDAT", zlib.compress(raw.tobytes(), 6)) + chunk(b"IEND", b""))
-    return _SHEET
+    return _SHEET[size]

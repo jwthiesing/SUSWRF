@@ -48,6 +48,41 @@ def source_for(code, options):
     return fp32.source_for(code, tuple(options or ()))
 
 
+TABLE = re.compile(r"__constant__\s+(?:const\s+)?((?:\w+\s+)*?\w+)\s+(\w+)\s*(?:\[\s*(\d+)\s*\])?\s*;")
+_C = {"double": "d", "gpuwm_w64": "d", "float": "f", "int": "i", "unsigned int": "I", "unsigned long long": "Q", "long long": "q"}
+
+
+def table_sizes(code) -> dict:
+    """{name: (struct code, count)} of the tables this text declares without values: their owner fills them (get_global)."""
+    out = {}
+    for ty, name, n in TABLE.findall(code):
+        if " ".join(ty.split()) not in _C:
+            raise Untranslatable(f"a table of type {ty}")
+        out[name] = _C[" ".join(ty.split())], int(n or 1)
+    return out
+
+
+def with_tables(code, tables) -> str:
+    """``code`` in its binary32 form with the tables' values ({name: bytes as the module's own text lays them out, with its struct code})
+    written in.  A binary64 table is one of gpuwm_w64 there, which every use narrows to binary32: so is the value here."""
+    def one(m):
+        ty, name, n = m.groups()
+        if name not in tables:
+            raise Untranslatable(f"the table {name} has no values")
+        c, raw = tables[name]
+        v = struct.unpack(f"<{len(raw) // struct.calcsize(c)}{c}", raw)
+        if ty.split()[-1] == "double":                       # (a text ArWen keeps in binary64 on purpose)
+            raise Untranslatable(f"the table {name} is binary64")
+        if c in "df" and not all(abs(x) < 3.4e38 for x in v):
+            raise Untranslatable(f"the table {name} has values binary32 does not")
+        if c in "df":
+            t, v = "float", [f"{'-' if struct.pack('<f', x)[3] & 128 else ''}{float.hex(abs(struct.unpack('<f', struct.pack('<f', x))[0]))}f" for x in v]
+        else:
+            t, v = ty, [f"{x}{'ull' if c == 'Q' else 'll' if c == 'q' else 'u' if c == 'I' else ''}" for x in v]
+        return f"__constant__ const {t} {name}" + (f"[{n}] = {{{', '.join(v)}}};" if n else f" = {v[0]};")
+    return TABLE.sub(one, code)
+
+
 def _first_values(m) -> str:
     """The module's written variables (struct cc_globals) at their first values, as hex."""
     b = b""
@@ -79,9 +114,11 @@ def globals_users(code: str, options) -> set:
     return {k for k in m.kernels if any(re.search(rf"\b{v}\b", f[4]) for v in names for x in m.reach(k) for f in m.fns.get(x, ()))}
 
 
-def spec(code: str, options, name: str, spill: bool = False) -> dict:
+def spec(code: str, options, name: str, spill: bool = False, tables: dict | None = None) -> dict:
     options = [str(o) for o in (options or ())]
     code = source_for(code, options)
+    if tables:
+        code = with_tables(code, tables)
     key = hashlib.sha256("\n".join([_id(), json.dumps(options), name, str(spill), code]).encode()).hexdigest()[:32]
     path = CACHE / "msl" / f"{key}.json"
     try:

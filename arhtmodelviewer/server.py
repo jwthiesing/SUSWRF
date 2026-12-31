@@ -110,6 +110,12 @@ def _lan_addresses() -> list[str]:
         out += [i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
     except OSError:
         pass
+    if sys.platform == "darwin":                  # (a Mac's name leads to only some of them: not to the one Parallels' machines see)
+        import subprocess
+        try:
+            out += re.findall(r"^\s+inet (\d+\.\d+\.\d+\.\d+)", subprocess.run(["/sbin/ifconfig", "-u"], capture_output=True, text=True, timeout=5).stdout, re.M)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     keep = []
     for a in out:
         ip = ipaddress.ip_address(a)
@@ -122,7 +128,31 @@ def _poll_links() -> dict:
     """The polling URLs to give GR2Analyst: on this PC, and from other computers (--lan)."""
     port = _NET["port"]
     return {"local": f"http://127.0.0.1:{port}/poll/",
-            "lan": [f"http://{a}:{port}/poll/" for a in _NET["lan"]]}
+            "lan": [f"http://{a}:{port}/poll/" for a in _NET["lan"]], "share": SHARING.state()}
+
+
+def _poll_frames(sim, lat, lon) -> list:
+    """[(the time a listed volume has in GR2Analyst, the model time it ends at)] of the run's radar nearest to a point (metars' placefile)."""
+    from . import polling
+    radars = [r for r in list(getattr(sim, "radars", ())) if r.export]
+    if not radars or getattr(sim, "run_dir", None) is None:
+        return []
+    r = radars[0]
+    if lat is not None and lon is not None:
+        r = min(radars, key=lambda q: (q.lat - lat) ** 2 + (q.lon - lon) ** 2)
+    out, now = [], time.time()
+    vols = polling.volumes(sim.run_dir, r.icao, sim.dow_since.get(r.icao, 0.0))
+    for k, (p, t) in enumerate(vols):
+        m = polling._ARCHIVE.match(p.name)
+        if t <= now:
+            begin = _dt_utc(m[2] + m[3]).timestamp() - sim.start_ms / 1000.0
+            out.append((polling.begins(vols, k, r.volume_seconds), begin + r.volume_seconds))
+    return out[-polling.LISTED:]
+
+
+def _dt_utc(s: str):
+    import datetime as _dt
+    return _dt.datetime.strptime(s, "%Y%m%d%H%M%S").replace(tzinfo=_dt.timezone.utc)
 
 
 
@@ -368,7 +398,14 @@ class Handler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "127.0.0.1").rsplit(":", 1)[0].lower()
         if host.startswith("[") and "]" in (self.headers.get("Host") or ""):
             host = (self.headers.get("Host") or "").split("]")[0].lower() + "]"
-        return not (host in self._LOCAL_HOSTS or host.endswith(".localhost"))
+        if host in self._LOCAL_HOSTS or host.endswith(".localhost"):
+            return False
+        # another computer on the network (--lan) that asked for the very address it reached: no tunnel.  One forwards from this PC itself,
+        # and a website's name that points here is not an address
+        try:
+            return ipaddress.ip_address(self.client_address[0]).is_loopback or host != self.connection.getsockname()[0]
+        except (OSError, ValueError):
+            return True
 
     def _is_local(self) -> bool:
         """This PC's own browser (or program): may use everything."""
@@ -662,6 +699,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(LIBRARY.soundings())
             if path == "/api/library":
                 return self._json(LIBRARY.summary())
+            if path == "/api/sounding/stations":
+                from . import soundfetch
+                return self._json(soundfetch.stations(q.get("source", "raob"), float(q.get("lat", 35.0)), float(q.get("lon", -97.0))))
             if path == "/api/sounding":
                 p = Path(q.get("path", ""))
                 if not LIBRARY.allowed(p) or not p.is_file():
@@ -1656,7 +1696,21 @@ class Handler(BaseHTTPRequestHandler):
             host = self.headers.get("Host") or f"127.0.0.1:{_NET['port']}"
             icon = f"http://{host}/poll/metar-barbs.png"
             net = getattr(sim, "metars", None)
-            body = net.placefile(icon) if net is not None else metars.empty_placefile(icon)
+            # GR2Analyst names its screen's dots an inch and its radar's place in the request
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
+
+            def number(name, default=None):
+                try:
+                    v = float(q[name])
+                    return v if math.isfinite(v) else default
+                except (KeyError, ValueError):
+                    return default
+            dpi = number("dpi", 96.0)
+            size = metars.icon_size(dpi)
+            if size != metars.ICON:
+                icon = icon.replace(".png", f"-{size}.png")
+            body = net.placefile(icon, dpi=dpi, frames=_poll_frames(sim, number("lat"), number("lon"))) if net is not None \
+                else metars.empty_placefile(icon, dpi=dpi)
             return self._send(200, body.encode(), "text/plain")
         if parts[0].lower() == "survey.txt" and len(parts) == 1:
             # the damage survey (survey.py) of the run on the map, or the newest one: EF-coloured tracks, labels
@@ -1665,9 +1719,13 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 body = "Title: Atmos-WRF damage survey\nRefreshSeconds: 60\n"
             return self._send(200, body.encode(), "text/plain")
-        if parts[0].lower() == "metar-barbs.png" and len(parts) == 1:
+        m = re.fullmatch(r"metar-barbs(?:-(\d{2,3}))?\.png", parts[0].lower())
+        if m and len(parts) == 1:
             from . import metars
-            return self._send(200, metars.barb_sheet(), "image/png", cache=True)
+            size = int(m[1] or metars.ICON)
+            if metars.icon_size(size * 96.0 / metars.ICON) != size:
+                return self._error(404, "no icons of that size")
+            return self._send(200, metars.barb_sheet(size), "image/png", cache=True)
         m = re.fullmatch(r"(uhtrack|windtrack)(?:\.txt|-(\d{8}-\d{6})-(\d+)\.png)", parts[0].lower())
         if m and len(parts) == 1:
             return self._placefile(m[1]) if m[2] is None else self._swath_png(m[1], m[2], int(m[3]))
@@ -1819,6 +1877,15 @@ class Handler(BaseHTTPRequestHandler):
                 if text and (why := snd.misread(text)):
                     out["warning"] = why
                 return self._json(out)
+            if path == "/api/sounding/fetch":
+                # a balloon's or a forecast's sounding, kept with the imported ones (soundfetch.py)
+                from . import soundfetch
+                try:
+                    out = soundfetch.fetch(body)
+                    text = out.pop("text")
+                    return self._json(dict(out, **LIBRARY.import_file("sounding", out["title"] + ".txt", text)))
+                except (LookupError, ValueError) as exc:
+                    return self._error(400, str(exc))
             if path == "/api/sounding/parse":
                 s = snd.parse_any(body.get("text", ""), body.get("title"))
                 return self._json(_sounding_payload(s))
@@ -1838,6 +1905,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(dict(_sounding_payload(s.ice_capped(), south=w.proj.lat0 < 0.0), **extra))
             if path == "/api/hurricane/sst":
                 return self._sst_preview(body)
+            if path == "/api/share":
+                # the feeds for other computers (share.py), as --lan
+                SHARING.switch(bool(body.get("on")))
+                return self._json(_poll_links())
             if path == "/api/gr2/sites":
                 from . import gr2sites
                 return self._json(gr2sites.install() if body.get("install") else gr2sites.status())
@@ -2132,12 +2203,16 @@ def _watchdog() -> None:
     is stuck inside the GPU; restart the server process."""
     import time as _time
     from .sim import GPU_FAULT_FILE, RESTART_CODE
+    looks, last = 0, None                 # looks in a row that found the same old heartbeat: one alone is a computer back from sleep
     while True:
         _time.sleep(30.0)
         sim = APP.sim
-        if sim is None or sim.status != "running":
+        beat = None if sim is None or sim.status != "running" else getattr(sim, "heartbeat", None)
+        if beat is None or _time.time() - beat < 300.0:
+            looks = 0
             continue
-        if _time.time() - getattr(sim, "heartbeat", _time.time()) < 300.0:
+        looks, last = looks + 1 if beat == last else 1, beat
+        if looks < 3:
             continue
         log.error("run %s has not advanced for 5 minutes: restarting the server", sim.run_id)
         try:
@@ -2252,6 +2327,10 @@ class _Server(ThreadingHTTPServer):
         super().server_bind()
 
 
+from .share import Sharing
+SHARING = Sharing(_lan_addresses, lambda a: _Server((a, _NET["port"]), Handler), lambda got: _NET.update(lan=got))
+
+
 def serve(port: int = 8830, open_browser: bool = True, lan: bool = False):
     """``lan``: listen on every network interface, so that other computers can poll the radars
     (only /poll/ answers them; Windows asks once whether Python may use the network)."""
@@ -2268,6 +2347,7 @@ def serve(port: int = 8830, open_browser: bool = True, lan: bool = False):
     _players.start()
     _NET["port"] = port
     _NET["lan"] = _lan_addresses() if lan else []
+    SHARING.start(forced=lan)
     threading.Thread(target=_synoptic_bank_warmup, name="synoptic-bank", daemon=True).start()
     links = _poll_links()
     print(f"Atmos-WRF on {url}  (GR2Analyst polling: {links['local']})", flush=True)

@@ -22,6 +22,8 @@ CHANGE, ROUNDING = 1e-2, 2e-6
 #: a field over those is run on the processor again with its inputs moved by one unit in the last place, this many times: a cell the
 #: processor itself moves as much by that (x SPREAD) is rounding that met a threshold or a cancellation, not a fault
 NUDGES, SPREAD = 16, 4.0
+#: ... and in this many rounds: more only while cells are left (a small remainder of large terms, as the soil's energy budget, moves by chance)
+ROUNDS = 4
 #: ... and of the cells the nudges did not hit, at most this many per one they did (thresholds are met by chance; measured: 3 beside 11)
 LEFT = 0.5
 
@@ -110,8 +112,9 @@ class Side:
             n = (self.regions[p].size - at) // dt.itemsize
             if n > 0:
                 self.fields.append((f"{name} (past its shape)", p, dt, (n,), (dt.itemsize,), False, at))
-        for k, p in enumerate(sorted(ptrs.keys() - here)):                  # named by nothing: words, read as binary32
-            n = self.regions[p].size // 4
+        starts = sorted(ptrs.keys() | here)                                 # (RUC's scratch is one block with an address for each array in it)
+        for k, p in enumerate(sorted(ptrs.keys() - here)):                  # named by nothing: words, read as binary32, up to the next address
+            n = min([self.regions[p].size] + [q - p for q in starts if q > p][:1]) // 4
             if n:
                 self.fields.append((f"address {k}", p, np.dtype(np.float32), (n,), (4,), ptrs[p], 0))
 
@@ -125,6 +128,13 @@ class Side:
     def view(self, saved, field):
         _, p, dt, shape, strides, _w, at = field
         return np.ndarray(shape, dt, saved[p], at, strides)
+
+
+def _floats(x) -> bool:
+    """Whether words found behind an address look like binary32 numbers, not integers or addresses."""
+    with np.errstate(all="ignore"):
+        a = np.abs(x)
+        return bool(np.isfinite(a).all() and ((a == 0) | (a > 1e-25) & (a < 1e12)).all() and a.any())
 
 
 def _nudged(x, rng):
@@ -152,6 +162,13 @@ def _disturbed(side, before, still):
     s = {p: r.copy() for p, r in before.items()}
     for f in still:
         v = side.view(s, f)
+        if f[0].startswith("address ") and not _floats(side.view(before, f)):
+            # what is there may be flags or indices, and a flag that is neither 0 nor 1 means nothing: each processor reads it its own way.
+            # Zeros become the word whose every byte is 1 (true, or a tiny number); other words stay
+            w = v.view(np.uint32)
+            if not w.any():
+                w[...] = 0x01010101
+            continue
         with np.errstate(all="ignore"):
             top = np.abs(v[np.isfinite(v)]).max(initial=0)
             v += np.abs(v) * np.float32(2.0 ** -6) + np.float32(top * 2.0 ** -10 or 2.0 ** -20)
@@ -198,10 +215,24 @@ def both(f, g, b, args, shmem, probe=True) -> dict:
         """The errors of the fields ``bad`` without the cells where the processor's own answer moves as much for a nudge of the inputs."""
         rng = np.random.default_rng(1)
         moved = {fd[0]: 0.0 for fd in bad}
-        for _ in range(NUDGES):
+        def cells(fd):
+            """(which cells of a field are over the limits, which of all its cells the nudges explain)"""
+            c, m = (side.view(x, fd) for x in (cpu, gpu))
+            size = out["fields"][fd[0]]["size"]
+            with np.errstate(all="ignore"):
+                d, top = np.nan_to_num(np.abs(_f8(c) - _f8(m))), np.nan_to_num(np.abs(_f8(c)))
+            limit = np.full(c.shape, PEAK * size)
+            if c.ndim > 1 and c.shape[0] <= 256:
+                limit = np.minimum(limit, SLAB * np.maximum(top.max(tuple(range(1, c.ndim)), keepdims=True), NOTHING * size))
+            fine = d <= SPREAD * moved[fd[0]]
+            return d > limit, fine
+
+        for turn in range(NUDGES * ROUNDS):
+            if turn and turn % NUDGES == 0 and not any((off & ~fine).any() for off, fine in map(cells, bad)):
+                break
             s = {p: r.copy() for p, r in start.items()}
             for fd in side.fields:
-                if fd[2] == np.float32 and not fd[0].startswith("address "):
+                if fd[2] == np.float32 and (not fd[0].startswith("address ") or _floats(side.view(start, fd))):
                     v = side.view(s, fd)
                     v[...] = _nudged(v, rng)
             side.put(s)
@@ -214,12 +245,7 @@ def both(f, g, b, args, shmem, probe=True) -> dict:
         for fd in bad:
             c, m, o = (side.view(x, fd) for x in (cpu, gpu, start))
             was = out["fields"][fd[0]]
-            with np.errstate(all="ignore"):
-                d, top = np.nan_to_num(np.abs(_f8(c) - _f8(m))), np.nan_to_num(np.abs(_f8(c)))
-            limit = np.full(c.shape, PEAK * was["size"])
-            if c.ndim > 1 and c.shape[0] <= 256:
-                limit = np.minimum(limit, SLAB * np.maximum(top.max(tuple(range(1, c.ndim)), keepdims=True), NOTHING * was["size"]))
-            off, fine = d > limit, d <= SPREAD * moved[fd[0]]
+            off, fine = cells(fd)
             hit, left = int((off & fine).sum()), int((off & ~fine).sum())
             e = errors(c, m, o, fine | off if left <= LEFT * hit else fine)
             out["fields"][fd[0]] = dict(e or dict(was, cells=0, peak=0.0, rms=0.0, change=0.0, slab=0.0), raw=was, sensitive=hit, left=left)
@@ -229,7 +255,9 @@ def both(f, g, b, args, shmem, probe=True) -> dict:
     seen = {p: np.zeros(r.size, bool) for p, r in cpu.items()}
     for fd in side.fields:
         name, p, dt, _, _, write, at = fd
-        seen[p][at:at + _span(fd)] = True
+        for q, was in seen.items():                                         # (blocks reached by several addresses overlap)
+            if q < p + at + _span(fd) and p + at < q + was.size:
+                was[max(p + at - q, 0):p + at + _span(fd) - q] = True
         c, m, o = (side.view(x, fd) for x in (cpu, gpu, before))
         same = c.tobytes() == o.tobytes()
         if not same or m.tobytes() != o.tobytes():

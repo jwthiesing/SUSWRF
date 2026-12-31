@@ -91,6 +91,13 @@ runs the CPU backend's build over the same memory. `kernels.report()` says which
 `flg_stream_driver` (radiation the viewer does not offer), which crashes Apple's compiler. `KEEP_ON_CPU`: subnormal self-tests, `rls_radconst`, `noah_column` in its five forms (below),
 `ysu_column_topo` and `ysu_column_bep` (not yet run on a shared GPU). `ysu_column` itself is back on the GPU: without calls, 0 of 31,376 replays were wrong while three other programs used it, and 127 storms of 40 steps, five at a time or beside the game, equalled one run alone.
 
+**Tables a module's owner fills** (`get_global`; Noah-MP's canopy, `k_vegeflux_masked`): the values go into the GPU's text when the kernel is made, and it is made again if they
+change (`translate.with_tables`, `Function._refilled`). A table whose text means binary64, or with values binary32 does not have, keeps its kernel on the processor.
+
+**RUC and Noah-MP soil** run on the GPU. RUC needed `float&` arguments that are words of device memory (copied in and out around the call, `cu2msl.finish`) and a 64-bit
+`atomicMin` (two halves; the lower one, which only goes into an error's text, can be another failing column's). Noah-MP's radiation needed lists of a thread's own arrays.
+In deep snow RUC is very sensitive: a last digit in its input moves a few surface values by as much as they are large, on the processor too.
+
 **Verify** (`ARHTMODELVIEWER_METAL_VERIFY=1`): every launch on both, from the same inputs and the same binary32 text, the CPU's result kept; `kernels.VERIFIED`, with
 each field's errors.
 

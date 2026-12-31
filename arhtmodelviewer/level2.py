@@ -370,22 +370,24 @@ def archive_name(icao: str, epoch_ms: int, legacy: bool = False) -> str:
     return "%s%s_%s" % (icao.upper(), t.strftime("%Y%m%d_%H%M%S"), "V03" if legacy else "V06")
 
 
-def _shift_date(buf, off_jd, off_ms, shift_ms, jd_fmt):
-    """Move the (Julian date, ms of day) pair at ``off_jd`` / ``off_ms`` by ``shift_ms``."""
+def _move_date(buf, off_jd, off_ms, to, jd_fmt):
+    """Change the (Julian date, ms of day) pair at ``off_jd`` / ``off_ms`` to ``to(its ms since 1970)``."""
     (jd,) = struct.unpack_from(jd_fmt, buf, off_jd)
     (ms,) = struct.unpack_from(">I", buf, off_ms)
     if jd <= 0:                                 # an empty segment: no time to move
         return
-    jd, ms = _mjd((jd - 1) * 86400000 + ms + shift_ms)
+    jd, ms = _mjd(to((jd - 1) * 86400000 + ms))
     struct.pack_into(jd_fmt, buf, off_jd, jd)
     struct.pack_into(">I", buf, off_ms, ms)
 
 
-def retime(data: bytes, end_ms: int) -> bytes:
+def retime(data: bytes, end_ms: int, start_ms: int | None = None) -> bytes:
     """The same volume with every time in it (volume header, message headers, radials)
     moved so that its last radial is at ``end_ms`` (ms since 1970), like NWS's l2munger.
     GR2Analyst polls only volumes from the last few hours: the polling feed hands it the
-    model's volumes re-timed to when the viewer made them."""
+    model's volumes re-timed to when the viewer made them.
+    ``start_ms``: a volume that would begin before it has its times squeezed to begin there.  A run faster than real time makes its next
+    volume before this one's own length has passed; GR2Analyst goes by each sweep's time, which must not fall in another volume's."""
     if not data.startswith(b"AR2V"):
         raise ValueError("not an Archive II file")
     pos, recs = 24, []
@@ -420,16 +422,19 @@ def retime(data: bytes, end_ms: int) -> bytes:
             p += 12 + 2 * size_hw
     if last is None:
         raise ValueError("no radials in the volume")
-    shift = int(end_ms) - last
-    for k, p in segments:
-        _shift_date(raw[k], p + 18, p + 20, shift, ">H")
-    for k, p in radials:
-        _shift_date(raw[k], p + 18, p + 20, shift, ">H")
-        _shift_date(raw[k], p + 28 + 8, p + 28 + 4, shift, ">H")
-    for k, p in m1:
-        _shift_date(raw[k], p + 28 + 4, p + 28, shift, ">H")
+    jd, ms = struct.unpack_from(">iI", data, 12)
+    length = last - ((jd - 1) * 86400000 + ms)
+    k = 1.0 if start_ms is None or length <= 0 else min(max(int(end_ms) - int(start_ms), 0) / length, 1.0)
+    to = lambda t: int(end_ms) - int(round((last - t) * k))
+    for r, p in segments:
+        _move_date(raw[r], p + 18, p + 20, to, ">H")
+    for r, p in radials:
+        _move_date(raw[r], p + 18, p + 20, to, ">H")
+        _move_date(raw[r], p + 28 + 8, p + 28 + 4, to, ">H")
+    for r, p in m1:
+        _move_date(raw[r], p + 28 + 4, p + 28, to, ">H")
     hdr = bytearray(data[:24])
-    _shift_date(hdr, 12, 16, shift, ">i")
+    _move_date(hdr, 12, 16, to, ">i")
     comp = list(_POOL.map(lambda r: bz2.compress(bytes(r), 5), raw))
     out = [bytes(hdr)]
     for i, c in enumerate(comp):

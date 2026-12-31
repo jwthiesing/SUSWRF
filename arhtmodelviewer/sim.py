@@ -1302,6 +1302,8 @@ class Simulation:
         elif name == "remove_radar":
             icao = str(kw.get("icao", "")).upper()
             self.radars = [r for r in self.radars if r.icao != icao]
+            if self.display_radar == icao:
+                self.display_radar = self.radars[-1].icao if self.radars else None
             self.settings["radars"] = [r for r in self.settings.get("radars", []) if r.get("icao", "").upper() != icao]
         elif name == "add_zone":
             self._add_zone(kw)

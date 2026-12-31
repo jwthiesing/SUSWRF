@@ -126,6 +126,7 @@ const CloudTemporal = (() => {
       return { scale: a.scale, idx: a.idx, changed: true, reason: 'start' };
     }
     if (Number.isFinite(gpuMs) && gpuMs > 0 && now >= a.settleUntil) a.ema = a.ema === null ? gpuMs : a.ema + 0.15 * (gpuMs - a.ema);
+    if (a.wait > 2500 && a.up === a.lastChange && now - a.up > 30000) a.wait = 2500;       // (a step up that lasted: the load is gone)
     let want = a.idx, why = '';
     if (a.idx > cap) { want = cap; why = 'load'; }
     else if (a.ema !== null) {

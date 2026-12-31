@@ -154,7 +154,8 @@ void* mr_handler() { return &handler; }
 size_t mr_trim() { LOCK; reap(false, ~0ull); settle(); return trim_locked(); }
 void mr_stats(u64* out) { LOCK; reap(false, ~0ull); settle(); size_t w = 0; for (Block* b : waiting) w += b->cls; for (int i = 0; i < 5; i++) out[i] = st[i]; out[5] = used_bytes; out[6] = idle_bytes; out[7] = w; out[8] = (u64)(gpu_time * 1e6); }
 // ---- syncs.  1: it had to wait
-int mr_host(const void* p, int write) { LOCK; if (guard) { reap(false, ~0ull); settle(); } Block* b = find(p); if (!b) return 0; u64 s = write ? b->used : b->wrote; if (s <= done_seq.load() && !b->prot) return 0; 
+// 1: the caller has to look for an error (it waited, or a batch that nobody waited for has failed)
+int mr_host(const void* p, int write) { LOCK; if (!gpu_error.empty()) { wait_for(cb ? open_seq : open_seq - 1); return 1; } if (guard) { reap(false, ~0ull); settle(); } Block* b = find(p); if (!b) return 0; u64 s = write ? b->used : b->wrote; if (s <= done_seq.load() && !b->prot) return 0; 
     if (s <= done_seq.load()) { settle(); return 0; } wait_for(s); return 1; }
 // whether the CPU would have to wait to read (write) here
 int mr_busy(const void* p, int write) { LOCK; Block* b = find(p); if (!b) return 0; u64 s = write ? b->used : b->wrote; if (s <= done_seq.load()) return 0; reap(false, ~0ull); return s > done_seq.load(); }

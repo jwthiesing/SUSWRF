@@ -402,13 +402,12 @@ class Function:
         self.ptr = id(self)
         self._pipe, self._spilled, self._vars, self._same = None, None, None, None
         self._new = True                                                    # not launched yet
+        self._tables = None                                                 # the values its text was made with, of tables the module's owner fills
         self._idle = None                                                   # which argument IDLE names
         self._first = False                                                 # this launch is a live check (CHECK_NEW)
         try:
             if not wanted(name):
                 raise NotOnMetal("kept on the CPU" if name in KEEP_ON_CPU else "wrong on this Mac's GPU" if name in record.failed() else "not asked for")
-            if module.filled:
-                raise NotOnMetal("its module's tables are filled at the start, in the processor's build")
             self._pipe = self._pipeline()
             if name in IDLE and IDLE[name] in self._pipe.names:
                 self._idle = self._pipe.names.index(IDLE[name])
@@ -435,8 +434,21 @@ class Function:
 
     def _pipeline(self, spill=False):
         m = self._module
-        s = self._spec = translate.spec(m.code, m.options, self.name, spill)
-        return Pipeline(s["msl"], self.name, s["args"], s["sync"], s["dyn"], s["body"], MATH_OF.get(self.name, m.metal_math))
+        tables = m.tables()
+        s = self._spec = translate.spec(m.code, m.options, self.name, spill, tables)
+        pipe = Pipeline(s["msl"], self.name, s["args"], s["sync"], s["dyn"], s["body"], MATH_OF.get(self.name, m.metal_math))
+        self._tables = tables
+        return pipe
+
+    def _refilled(self):
+        """The module's owner has changed its tables since this kernel was made: made again."""
+        self._spilled = self._pipe = None                                   # (never the old values, if this fails)
+        try:
+            self._pipe = self._pipeline()
+        except (translate.Untranslatable, NotOnMetal) as e:
+            REFUSED[self.name] = str(e)
+            log.warning("%s could not be made again with its module's new tables, so the processor runs it, slowly: %s", self.name, e)
+            raise NotOnMetal(str(e)) from None
 
     def _launch(self, g, b, args, shmem):
         pipe, spill = self._pipe, self._pipe.spills(shmem)
@@ -467,6 +479,8 @@ class Function:
                 self._new = False
                 self._first = _unchecked(self.name) and CHECK_NEW and self._vars is None
             try:
+                if self._tables and self._tables != self._module.tables():
+                    self._refilled()
                 (self._verify if VERIFY or self._first or CHECKER is not None and CHECKER.due(self) else self._launch)(g, b, args, int(shared_mem or 0))
                 LAUNCHED[self.name, "metal"] += 1
                 return
@@ -500,13 +514,19 @@ class Function:
 
     def same_text(self):
         """The CPU's build of the binary32 text the GPU's was made from, whatever this module's own CPU build is made of."""
-        if self._same is None:
-            self._same = self._module._cpu_function(self.name, True)
-        return self._same
+        tables = self._module.tables()
+        if self._same is None or self._same[0] != tables:                   # (or filled since)
+            self._same = tables, self._module._cpu_function(self.name, True)
+        return self._same[1]
 
     def _verify(self, g, b, args, shmem):
         from .verify import both, verdict
         r = both(self, g, b, args, shmem, CHECKER is not None or self._first)
+        if r["gpu_error"] and (CHECKER is not None or self._first):         # once can be another program's doing; the memory is the processor's again
+            rt.GAVE_UP = None
+            r = both(self, g, b, args, shmem, True)
+            if r["gpu_error"] and self._first:
+                raise rt.MetalError(r["gpu_error"])
         if self._first:
             self._first, why = False, verdict(r)
             record.add(self.name, why)
@@ -546,14 +566,14 @@ class RawModule(_cpu.RawModule):
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
-        self._mine, self._lock, self._shared, self._image32, self._filled = {}, threading.RLock(), None, None, None
+        self._mine, self._lock, self._shared, self._image32, self._filled, self._sizes = {}, threading.RLock(), None, None, None, None
 
     def compile(self, log_stream=None):                                     # (each kernel compiles when it is asked for)
         return self
 
     @property
     def filled(self) -> bool:
-        """Whether this module has tables that its owner fills (get_global).  They are the processor's build's, of the text as it is, and so are its kernels."""
+        """Whether this module has tables that its owner fills (get_global).  They are in the processor's build of the text as it is; the GPU's text has their values written in."""
         if self._filled is None:
             self._filled = _cpu._TABLE.search(_cpu._strip_comments(self.code)) is not None
         return self._filled
@@ -563,8 +583,21 @@ class RawModule(_cpu.RawModule):
             _cpu.RawModule.compile(self)
             return super().get_global(name)
 
+    def tables(self) -> dict:
+        """{name: (struct code, bytes)} of the tables the owner fills, as they are now."""
+        if not self.filled:
+            return {}
+        with self._lock:
+            if self._sizes is None:
+                _cpu.RawModule.compile(self)
+                self._sizes = [(k, c, struct.calcsize(c) * n, self._image.table(k)) for k, (c, n) in translate.table_sizes(_cpu._strip_comments(self.code)).items()]
+            return {k: (c, ctypes.string_at(at, n)) for k, c, n, at in self._sizes}
+
     def _cpu_function(self, name, same_text=False):
         with self._lock:
+            if self.filled and same_text and not CPU_BINARY32:
+                text = translate.with_tables(translate.source_for(self.code, self.options), self.tables())
+                return _cpu.Function(_cpu._Image(text, self.options, what=_cpu._describe(self.code)), name, self._ftz)
             if self.filled:
                 _cpu.RawModule.compile(self)
                 return _cpu.Function(self._image, name, self._ftz)
@@ -587,7 +620,7 @@ class RawModule(_cpu.RawModule):
                     self._shared = f"shares variables with {k}, which is kept on the CPU"
                     break
                 try:
-                    s = translate.spec(self.code, self.options, k)
+                    s = translate.spec(self.code, self.options, k, False, self.tables())
                     Pipeline(s["msl"], k, s["args"], s["sync"], s["dyn"], s["body"], MATH_OF.get(k, self.metal_math))
                 except (translate.Untranslatable, NotOnMetal) as e:
                     self._shared = f"shares variables with {k}, which cannot: {e}"

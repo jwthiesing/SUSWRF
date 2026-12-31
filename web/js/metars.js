@@ -41,25 +41,23 @@ const Metar = (() => {
     const a = dir * Math.PI / 180;
     const ux = Math.sin(a), uy = -Math.cos(a);            // along the staff (screen: y down)
     const px = -uy, py = ux;                              // clockwise of it
-    const L = 22, step = 4.2, F = 11;
+    const F = 11, foot = 8;                               // foot: the free staff next to the station
+    // what it carries, from the staff's end in; the staff grows outward to hold it (as metars._marks)
+    const marks = [];
+    let left = Math.round(kt / 5) * 5, d = 0;
+    while (left >= 50) { marks.push([d, 50]); d += 8; left -= 50; }
+    if (marks.length) d += 1.5;
+    while (left >= 10) { marks.push([d, 10]); d += 4.2; left -= 10; }
+    if (left >= 5) marks.push([d || 4.2, 5]);
+    const last = marks[marks.length - 1];
+    const L = Math.max(22, foot + (last ? last[0] + (last[1] === 50 ? 6 : 0) : 0));
     const fx = 0.42 * ux + 0.91 * px, fy = 0.42 * uy + 0.91 * py;
     g.beginPath(); g.moveTo(x, y); g.lineTo(x + ux * L, y + uy * L);
-    let d = L, left = Math.round(kt / 5) * 5;
     const tris = [];
-    while (left >= 50) {
-      const bx = x + ux * d, by = y + uy * d;
-      tris.push([bx, by, bx - ux * 6, by - uy * 6, bx + px * F + ux * 1.5, by + py * F + uy * 1.5]);
-      d -= 8; left -= 50;
-    }
-    while (left >= 10) {
-      const bx = x + ux * d, by = y + uy * d;
-      g.moveTo(bx, by); g.lineTo(bx + fx * F, by + fy * F);
-      d -= step; left -= 10;
-    }
-    if (left >= 5) {
-      if (d === L) d -= step;
-      const bx = x + ux * d, by = y + uy * d;
-      g.moveTo(bx, by); g.lineTo(bx + fx * F * 0.55, by + fy * F * 0.55);
+    for (const [down, v] of marks) {
+      const bx = x + ux * (L - down), by = y + uy * (L - down), f = v === 10 ? F : 0.55 * F;
+      if (v === 50) tris.push([bx, by, bx - ux * 6, by - uy * 6, bx + px * F + ux * 1.5, by + py * F + uy * 1.5]);
+      else { g.moveTo(bx, by); g.lineTo(bx + fx * f, by + fy * f); }
     }
     g.stroke();
     for (const t of tris) {
@@ -94,6 +92,7 @@ const Metar = (() => {
     for (const s of list) {
       const [x, y] = m.toScreen(s.x / 1000, s.y / 1000);
       if (x < -30 || y < -30 || x > W + 30 || y > H + 30) continue;
+      if (s.net && m.scale < 1.2) continue;             // (the mesonets' from about the zoom where they fit)
       const cell = Math.floor(x / 46) + ',' + Math.floor(y / 46);
       if (taken.has(cell)) continue;
       taken.add(cell);
@@ -151,7 +150,7 @@ const Metar = (() => {
     const wind = o.kt === 0 && !o.gust ? 'calm' : `${String(o.dir).padStart(3, '0')}° at ${kt2(o.kt)}` + (o.gust ? `, gusting ${o.gust} kt` : '');
     const hist = d.history.map(h => `<tr><td>${at(h.t)}</td><td>${h.kt === 0 && !h.gust ? 'calm' : String(h.dir).padStart(3, '0') + '/' + h.kt + (h.gust ? 'G' + h.gust : '')}</td>` +
       `<td>${Math.round(h.peak10)}</td><td>${fmtT(h.t_c, d.us)}/${fmtT(h.td_c, d.us)}</td><td>${h.slp.toFixed(1)}</td><td>${h.wx || ''}</td></tr>`).join('');
-    $('metarCard').innerHTML = `<div class="cyc-head"><span class="cyc-badge" style="background:#7cc8ff">METAR</span>
+    $('metarCard').innerHTML = `<div class="cyc-head"><span class="cyc-badge" style="background:#7cc8ff">${d.net ? 'MESONET' : 'METAR'}</span>
       ${d.icao} <span class="metar-name">${d.name}</span><button class="cyc-x" title="Close">✕</button></div>
       <div class="metar-raw">${o.metar}</div>
       ${row('Observed', at(o.t) + (o.in_storm ? ' · in the storm grid' : ' · environment'))}
@@ -162,9 +161,9 @@ const Metar = (() => {
       ${row('Temperature', temp(o.t_c))}
       ${row('Dewpoint', temp(o.td_c) + ` · RH ${o.rh}%`)}
       ${row('Sea-level pressure', `${o.slp.toFixed(1)} hPa · altimeter ${o.alt.toFixed(2)} inHg`)}
-      ${row('Visibility', `${o.vis >= 10 ? '10+' : o.vis.toFixed(2).replace(/\.?0+$/, '')} mi`)}
-      ${row('Weather', o.wx || 'none')}
-      ${row('Sky (ceilometer)', sky)}
+      ${d.net ? '' : row('Visibility', `${o.vis >= 10 ? '10+' : o.vis.toFixed(2).replace(/\.?0+$/, '')} mi`)}
+      ${d.net ? '' : row('Weather', o.wx || 'none')}
+      ${d.net ? row('Network', d.net) : row('Sky (ceilometer)', sky)}
       ${o.tops_ft ? row('Cloud tops overhead', `${Math.round(o.tops_ft / 1000)},000 ft`) : ''}
       ${o.dbz !== null && o.dbz > 5 ? row('Reflectivity overhead', `${o.dbz.toFixed(0)} dBZ · ${o.rate.toFixed(1)} mm/h`) : ''}
       ${row('Rain, last hour / run', `${o.p1h.toFixed(2)} in / ${o.ptot.toFixed(2)} in`)}

@@ -50,8 +50,12 @@ def supervise(port: int, open_browser: bool, lan: bool = False, page: str = "/")
         proc = subprocess.Popen(cmd, env=env)
         try:
             code = proc.wait()
-        except KeyboardInterrupt:
-            proc.terminate()
+        except KeyboardInterrupt:                 # (it got the Ctrl+C too, and saves the run: up to 30 s)
+            try:
+                proc.wait(timeout=35)
+                return
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                proc.terminate()
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:

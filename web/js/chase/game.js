@@ -3681,7 +3681,7 @@ const Chase = (() => {
     for (const el of els) el.oninput = el.onchange = () => {
       const k = el.dataset.k, num = typeof VIS0[k] === 'number', was = st.vis[k];
       st.vis[k] = el.type === 'checkbox' ? el.checked : num ? Number(el.value) : el.value;
-      if (k === 'res' && ON_MAC) { st.res720 = false; Render.budgetAnew(); }     // (picked again: 1080p is tried again)
+      if (k === 'res') { st.res720 = false; Render.budgetAnew(); }     // (picked again: full detail, and on a Mac 1080p, is tried again)
       // 3.4.8: a change to how the picture is made: the temporal clouds' history is not carried across it
       if (['temporal', 'temporalAuto', 'cloudScale', 'temporalDebug', 'gfx', 'res', 'scale', 'dynRes', 'tricubic', 'blend', 'far', 'nestStep'].includes(k)) camCut(`settings: ${k}`);
       // (3.4.8: first switched on this session: render.js compiles the temporal shaders in the background, then pauses once)

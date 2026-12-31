@@ -1,0 +1,159 @@
+"""Balloon and forecast soundings by station and time (soundfetch): what the two sources send, read without them."""
+import datetime as dt
+import json
+import unittest
+from unittest import mock
+
+import numpy as np
+
+from arhtmodelviewer import sounding as snd
+from arhtmodelviewer import soundfetch as F
+
+UTC = dt.timezone.utc
+ROWS = [(1000, 0, None, None, None, None), (960, 360, 24.0, 19.0, 160, 18), (940, 545, None, None, 165, 30), (925, 690, 21.5, 18.0, 170, 35),
+        (850, 1430, 17.0, 13.0, 195, 40), (800, 1960, 18.0, 2.0, None, None), (700, 3100, 9.0, -8.0, 230, 45), (600, 4400, -2.0, -20.0, 240, 50),
+        (500, 5800, -14.0, -30.0, 245, 60), (400, 7450, -27.0, -45.0, 250, 75), (300, 9450, -43.0, None, 250, 90), (250, 10650, -51.0, None, 255, 95),
+        (200, 12050, -59.0, None, 255, 85), (150, 13800, -62.0, None, 260, 60), (100, 16300, -66.0, None, 260, 30)]
+
+
+def raob(rows=ROWS, valid="1999-05-04T00:00:00Z"):
+    return json.dumps({"profiles": [{"station": "KOUN", "valid": valid, "profile": [
+        dict(zip(("pres", "hght", "tmpc", "dwpc", "drct", "sknt"), r)) for r in rows]}]}).encode()
+
+
+def bufkit(start, hours=(0, 1, 2), extra=True, sid="KOKC"):
+    cols = ["PRES", "TMPC", "TMWC", "DWPC", "THTE", "DRCT", "SKNT", "OMEG"] + (["CFRL"] if extra else []) + ["HGHT"]
+    out = ["SNPARM = " + ";".join(cols), "STNPRM = SHOW;LIFT", ""]
+    for h in hours:
+        out += [f"STID = {sid} STNM = 723530 TIME = {start + dt.timedelta(hours=h):%y%m%d/%H%M}", "SLAT = 35.40 SLON = -97.60 SELV = 393.00", f"STIM = {h}", "",
+                "SHOW = 11.31 LIFT = -9999.00", "", " ".join(cols[:8]), " ".join(cols[8:])]
+        for p, z, t, td, d, s in ROWS[1:]:
+            if t is not None:
+                v = dict(PRES=p, HGHT=z, TMPC=t + h, TMWC=t, DWPC=-9999 if td is None else td, THTE=300, DRCT=200 if d is None else d, SKNT=20 if s is None else s,
+                         OMEG=0, CFRL=0)
+                out += [" ".join(f"{v[c]:.2f}" for c in cols[:8]), " ".join(f"{v[c]:.2f}" for c in cols[8:])]
+        out.append("")
+    return "\r\n".join(out + ["STN YYMMDD/HHMM PMSL PRES", "723530 261231/0000 1016.40 970.10"]).encode()
+
+
+class Balloons(unittest.TestCase):
+    def get(self, answers, **ask):
+        self.asked = []
+
+        def fake(url):
+            self.asked.append(url)
+            a = answers(url) if callable(answers) else answers
+            if a is None:
+                return b'{"profiles": []}'
+            return a
+        with mock.patch.object(F, "_get", fake):
+            return F.fetch(dict(dict(station="KOUN", time="1999-05-04T00:00"), **ask))
+
+    def test_a_balloon(self):
+        r = self.get(raob(), station="oun")
+        self.assertIn("station=KOUN", self.asked[0]); self.assertIn("ts=199905040000", self.asked[0])
+        s = snd.parse_any(r["text"])
+        self.assertIsNone(snd.misread(r["text"]))
+        self.assertAlmostEqual(s.psfc, 96000, delta=1)                  # not the 1000 hPa level under the ground
+        self.assertAlmostEqual(s.zsfc, 360, delta=.1)
+        self.assertAlmostEqual(s.T[0] - 273.15, 24, delta=.02)
+        self.assertAlmostEqual(s.Td[0] - 273.15, 19, delta=.1)
+        self.assertEqual(r["title"], "KOUN 1999-05-04 00Z balloon")
+        k = int(np.argmin(abs(s.p - 80000)))                            # no wind there: between its neighbours'
+        self.assertTrue(18 < np.hypot(s.u[k], s.v[k]) < 24, np.hypot(s.u[k], s.v[k]))
+        self.assertEqual(r["notes"], ["it has a gap of 2.0 km between levels"] if 2000 < np.diff(s.z[s.z < 12360]).max() else [])
+
+    def test_the_nearest_flown(self):
+        r = self.get(lambda u: raob(valid="1999-05-03T23:00:00Z") if "1999050323" in u else None)
+        self.assertEqual(len(self.asked), 2)
+        self.assertIn("none was flown at 00 UTC", r["notes"][0])
+
+    def test_none_flown(self):
+        with self.assertRaisesRegex(LookupError, "no balloon from KOUN within 3 hours"):
+            self.get(lambda u: None)
+
+    def test_refused(self):
+        with self.assertRaisesRegex(ValueError, "stops at 400 hPa"):
+            self.get(raob([(1000 - 20 * i, 100 + 180 * i, 25 - i, 20 - i, 180, 20) for i in range(31)]))
+        with self.assertRaisesRegex(ValueError, "only 4 levels"):
+            self.get(raob(ROWS[1:6]))
+        with self.assertRaisesRegex(ValueError, "winds at only"):
+            self.get(raob([r[:4] + (None, None) for r in ROWS]))
+        with self.assertRaisesRegex(ValueError, "future"):
+            self.get(raob(), time="2999-05-04T00:00")
+        for bad in ("", "../x", "KOUN&ts=1", "TOOLONG"):
+            with self.assertRaisesRegex(ValueError, "station id"):
+                self.get(raob(), station=bad)
+        self.assertEqual(self.asked, [])
+
+    def test_a_balloon_of_every_second(self):
+        z = np.linspace(360, 17000, 6000)
+        rows = [(960 * np.exp(-(a - 360) / 8000), a, 24 - .0065 * (a - 360) if a < 12000 else -52, 10 - .0065 * (a - 360) if a < 12000 else -80, 200, 30) for a in z]
+        r = self.get(raob(rows))
+        self.assertLessEqual(r["levels"], F.MAX_LEVELS)
+        s = snd.parse_any(r["text"])
+        self.assertAlmostEqual(s.zsfc, 360, delta=.1); self.assertAlmostEqual(s.z[-1], 17000, delta=1)
+
+
+class Forecasts(unittest.TestCase):
+    def setUp(self):
+        F._files.clear()
+        self.start = dt.datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=3)
+
+    def get(self, have, **ask):
+        self.asked = []
+
+        def fake(url):
+            self.asked.append(url)
+            sid = url.rsplit("_", 1)[1][:4].upper()
+            if sid not in have:
+                raise F.NotThere(url)
+            return have[sid]
+        with mock.patch.object(F, "_get", fake):
+            return F.fetch(dict(dict(source="hrrr", station="KOKC", hour=0), **ask))
+
+    def test_an_hour(self):
+        for extra in (True, False):                                     # (the GFS has no cloud column)
+            F._files.clear()
+            r = self.get({"KOKC": bufkit(self.start, extra=extra)}, hour=2)
+            s = snd.parse_any(r["text"])
+            self.assertAlmostEqual(s.T[0] - 273.15, 26, delta=.02)
+            self.assertAlmostEqual(s.psfc, 96000, delta=1); self.assertAlmostEqual(s.zsfc, 360, delta=.1)
+            self.assertEqual((r["hour"], r["last"], r["valid"]), (2, 2, (self.start + dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:00Z")))
+
+    def test_one_file_serves_every_hour(self):
+        have = {"KOKC": bufkit(self.start)}
+        self.get(have)
+        self.get(have, hour=1)
+        self.assertEqual(self.asked, [])
+
+    def test_past_the_end(self):
+        r = self.get({"KOKC": bufkit(self.start)}, hour=40)
+        self.assertEqual(r["hour"], 2); self.assertIn("no hour 40", r["notes"][0])
+
+    def test_the_nearest_airport(self):
+        r = self.get({"KPWA": bufkit(self.start, sid="KPWA")})
+        self.assertEqual(r["station"], "KPWA"); self.assertIn("has none at KOKC", r["notes"][0])
+        with self.assertRaisesRegex(LookupError, "airports around it"):
+            F._files.clear(); self.get({})
+
+    def test_a_feed_that_stopped(self):
+        with self.assertRaisesRegex(ValueError, "seems to have stopped"):
+            self.get({"KOKC": bufkit(self.start - dt.timedelta(days=57))})
+
+    def test_not_a_model(self):
+        with self.assertRaisesRegex(ValueError, "HRRR, RAP, GFS"):
+            self.get({}, source="nam")
+
+
+class Stations(unittest.TestCase):
+    def test_nearest_first(self):
+        s = F.stations("raob", 35.2, -97.4)
+        self.assertEqual(s[0]["id"], "KOUN")
+        self.assertEqual([x["km"] for x in s], sorted(x["km"] for x in s))
+        self.assertTrue(all(F._ID.fullmatch(x["id"]) for x in s))
+        self.assertTrue(any(x["id"] == "KOKC" for x in F.stations("hrrr", 35.4, -97.6)[:5]))
+
+
+if __name__ == "__main__":
+    unittest.main()

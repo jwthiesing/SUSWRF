@@ -89,8 +89,14 @@ def volumes(run_dir: Path | None, site: str, since: float = 0.0) -> list[tuple[P
     return out
 
 
-def _copy(run_dir: Path, site: str, src: Path, t: int) -> Path:
-    """The re-timed copy of ``src`` listed at ``t``, made the first time it is asked for."""
+def begins(vols, k: int, seconds: float) -> float:
+    """When listed volume ``k`` of volumes()'s, ``seconds`` long, begins in GR2Analyst: after the one before it ends, however fast the run."""
+    t = vols[k][1]
+    return max(t - seconds, vols[k - 1][1] + 1.0) if k else t - seconds
+
+
+def _copy(run_dir: Path, site: str, src: Path, t: int, before: int | None) -> Path:
+    """The re-timed copy of ``src`` listed at ``t`` (the volume listed before it: at ``before``), made the first time it is asked for."""
     out = CACHE / run_dir.name / site / poll_name(site, t)
     if out.is_file():
         return out
@@ -104,7 +110,7 @@ def _copy(run_dir: Path, site: str, src: Path, t: int) -> Path:
                     if old.name != run_dir.name:
                         shutil.rmtree(old, ignore_errors=True)
             out.parent.mkdir(parents=True, exist_ok=True)
-        data = level2.retime(src.read_bytes(), t * 1000)
+        data = level2.retime(src.read_bytes(), t * 1000, None if before is None else (before + 1) * 1000)
         part = out.with_name(f".{out.name}.part")
         part.write_bytes(data)
         os.replace(part, out)
@@ -116,10 +122,12 @@ def dir_list(run_dir: Path | None, site: str, since: float = 0.0) -> tuple[bytes
     Volumes made faster than one every SPACING seconds wait for their time to come: a name ahead of the clock would sort after the
     next run's first volumes in GR2Analyst."""
     now = time.time()
-    vols = [v for v in volumes(run_dir, site, since) if v[1] <= now][-LISTED:]
+    vols = [v for v in volumes(run_dir, site, since) if v[1] <= now]
+    before = [None, *(t for _, t in vols)][:-1][-LISTED:]
+    vols = vols[-LISTED:]
     lines = []
-    for src, t in vols:
-        c = _copy(run_dir, site, src, t)
+    for (src, t), b in zip(vols, before):
+        c = _copy(run_dir, site, src, t, b)
         lines.append(f"{c.stat().st_size} {c.name}\n")
     if vols:
         keep = {poll_name(site, t) for _, t in vols}
@@ -146,7 +154,9 @@ def volume_file(run_dir: Path | None, site: str, name: str, since: float = 0.0) 
     if not m or m[1] != site:
         return None, 0.0
     want = f"{site}_{m[2]}_{m[3]}.bz2"
+    before = None
     for src, t in volumes(run_dir, site, since):
         if poll_name(site, t) == want:
-            return _copy(run_dir, site, src, t), float(t)
+            return _copy(run_dir, site, src, t, before), float(t)
+        before = t
     return None, 0.0

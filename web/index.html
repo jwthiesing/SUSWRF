@@ -124,6 +124,7 @@
       <div class="row">
         <select id="sndSource">
           <option value="library">Pick from the library</option>
+          <option value="fetch">Weather balloon or forecast (internet)</option>
           <option value="paste">Paste text (SHARPpy / input_sounding)</option>
           <option value="wk">Weisman–Klemp (analytic)</option>
         </select>
@@ -134,6 +135,16 @@
           <label class="filebtn" title="Open sounding files from anywhere (SHARPpy, Wyoming, input_sounding, JSON); they are kept in the library">Open file…<input id="sndOpen" type="file" multiple hidden></label>
         </div>
         <select id="sndList" size="6"></select>
+      </div>
+      <div id="sndFetch" class="row col hidden">
+        <label title="Balloons: observed, back to the 1940s at the oldest sites. Forecasts: the model's newest run at an airport, hour by hour">Source <select id="sfSource"><option value="raob">Weather balloon (observed)</option><option value="hrrr">HRRR forecast</option><option value="rap">RAP forecast</option><option value="gfs">GFS forecast</option></select></label>
+        <label title="A station id, such as KOUN. The list starts with the ones nearest the map centre">Station <input id="sfStation" list="sfStations" maxlength="5" size="7" autocomplete="off" spellcheck="false"></label>
+        <datalist id="sfStations"></datalist>
+        <label id="sfTimeRow" title="Balloons usually fly at 00 and 12 UTC, with extra ones on active days. The nearest within 3 hours is used">Time (UTC) <span><input id="sfDate" type="date"> <select id="sfHour"></select></span></label>
+        <label id="sfFhRow" class="hidden" title="Hours after the start of the model's newest run">Forecast hour <input id="sfFh" type="number" min="0" max="384" step="1" value="0"></label>
+        <label class="chk" title="Also put the map centre at the station and the run's start at the sounding's time"><input id="sfMove" type="checkbox"> Move the map and start time there</label>
+        <button id="sfGo">Get this sounding</button>
+        <p id="sfNote" class="hint"></p>
       </div>
       <div id="sndPaste" class="row col hidden">
         <textarea id="sndText" rows="6" placeholder="%RAW% … %END%   or   psfc thsfc qvsfc / z th qv u v"></textarea>
@@ -721,12 +732,19 @@
         <label title="Scatter each gate's values like a real radar's estimates from a few dozen pulses: the grain of reflectivity, speckled CC and ZDR, low CC and random velocities at weak echo edges, more of it with range and with faster volumes. Off: the model's clean values"><input id="radarNoise" type="checkbox" checked> Measurement noise</label>
       </div>
       <h3>GR2Analyst feed</h3>
-      <p class="hint">GR2Analyst: File → Configure Polling → Add <code id="pollUrl"></code>, move it to the top, pick a radar and Start Polling. <span id="pollLan"></span></p>
+      <p class="hint">GR2Analyst: File → Configure Polling → Add <code id="pollUrl"></code>, move it to the top, pick a radar and Start Polling.</p>
+      <div class="row checks"><label title="Lets GR2Analyst on another PC on your network, or in a virtual machine on this computer such as Parallels, poll this run. They get the feeds and the phone remote, not the controls of your runs. The computer may ask once whether to accept incoming connections. Stays on for the next start"><input id="gr2Share" type="checkbox"> Share with other computers and Parallels</label></div>
+      <p class="hint" id="pollLan"></p>
+      <p><b id="gr2RadarsHead">Radars in the next run</b></p>
+      <div id="gr2RadarList" class="list"></div>
+      <div class="row"><label title="The nearest sites, by their distance from the run's domain (or the map's centre before a run). VCP, SAILS, volume time and processing are the ones set above">Site <select id="gr2Site"></select></label></div>
+      <div class="row buttons"><button id="gr2Add" title="Simulate this radar too. Each radar makes the run a little slower and writes its own Level II files">Add this radar</button><button id="gr2Switch" title="Simulate this radar and stop the others. Their Level II files stay in the run's folder">Switch to this radar</button></div>
+      <p id="gr2RadarNote" class="hint"></p>
       <div class="row buttons"><button id="gr2Sites" title="GR2Analyst only shows radars that are in its own site list (radars.gis). This adds the 625 international radars to it (Windows asks once for permission; the list is backed up first). Not needed for US radars.">Add world radars to GR2Analyst</button></div>
       <p id="gr2SitesNote" class="hint"></p>
       <p class="hint">Storm tracks: Placefile Manager → + → <code id="placeUh"></code> (UH tracks) or <code id="placeWind"></code> (wind swaths).</p>
       <p class="hint">Warnings (SPS, severe, tornado, PDS, tornado emergency, issued automatically): Placefile Manager → + → <code id="placeWarn"></code>.</p>
-      <p class="hint">METARs (simulated, every 10 model minutes, at the real airports within 250 km of the run's radars; the METAR shows on hover): Placefile Manager → + → <code id="placeMetar"></code>.</p>
+      <p class="hint">METARs (simulated, every 10 model minutes, at the real airports and state mesonet sites within 250 km of the run's radars; they follow the radar loop, and the full report shows on hover): Placefile Manager → + → <code id="placeMetar"></code>.</p>
     </section>
 
     <section id="tab-files" class="tab">

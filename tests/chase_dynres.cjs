@@ -41,16 +41,16 @@ assert(run({ gapMs: 40, gpuMs: 40, dynRes: false, secs: 7 }).over > 5000);
 assert.equal(run({ gapMs: 40, gpuMs: 40, pause: 60000 }).over, 0);               // (the tab was away)
 console.log('PASS over budget at the lowest scale is counted; full speed, a wrong timer and a hidden tab are not');
 // a slow Mac: a machine whose frame takes a + b x scale^2 ms, drawn at 60 Hz; view.leastScale as game.js gives it at 720p
-function play({ a, b, timer = true, least, secs = 120, screen = 16.667 }) {
-  let now = 1000, q = 0; const log = [];
+function play({ a, b, timer = true, least, secs = 120, screen = 16.667, hitch = [], frameBudget = 16.67 }) {
+  let now = 1000, q = 0, lowest = 0; const log = [];
   const gl = { getExtension: () => (timer ? {} : null), getParameter: () => false, deleteQuery() {}, QUERY_RESULT: 1, QUERY_RESULT_AVAILABLE: 2, getQueryParameter: (_, k) => (k === 2 ? true : q * 1e6) };
   const { perf, budget } = new Function('gl', 'cv', 'window', 'performance', js.slice(a0, z0) + '; return { perf, budget };')(gl, { clientHeight: 1080 }, { devicePixelRatio: 1 }, { now: () => now });
   for (let was = 1; now < 1000 + secs * 1000;) {
-    const g = a + b * perf.scale ** 2; q = 1.5 * g; now += Math.ceil(g / screen) * screen; if (timer) perf.pending = {};
-    budget({ frameBudget: 16.67, leastScale: least });
+    const g = a + b * perf.scale ** 2; q = 1.5 * g; const was0 = now; now += Math.ceil(g / screen) * screen; if (hitch.some(h => was0 < 1000 + h && now >= 1000 + h)) now += 200; if (timer) perf.pending = {};
+    budget({ frameBudget, leastScale: least }); lowest = Math.max(lowest, perf.low ? perf.last - perf.low : 0);
     if (perf.scale !== was) log.push([(now - 1000) / 1000, was = perf.scale]);
   }
-  return { scale: perf.scale, slow: perf.slow, log };
+  return { scale: perf.scale, slow: perf.slow, log, low: lowest, at30: perf.at30, wait: perf.wait };
 }
 {
   const far = play({ a: 15, b: 60 }), least = play({ a: 25, b: 30, least: .5 }), odd = play({ a: 10, b: 14, timer: false });
@@ -58,6 +58,16 @@ function play({ a, b, timer = true, least, secs = 120, screen = 16.667 }) {
   assert.equal(least.scale, .5); assert.equal(play({ a: 25, b: 30 }).scale, .625); assert.equal(play({ a: 1, b: 7, least: .5 }).scale, 1);
   assert(odd.log.filter(l => l[0] > 60).length <= 4, 'no timer: it does not go up and down for good ' + JSON.stringify(odd.log));
   const low = play({ a: 2, b: 6, timer: false, screen: 33.333 });
-  assert.equal(low.scale, 1); assert(low.log.every(l => l[1] >= .75), 'a browser that draws 30 a second keeps the resolution');
+  assert.equal(low.scale, 1); assert(low.at30 && low.log.at(-1)[0] < 20, 'a browser that draws 30 a second gets the resolution back ' + JSON.stringify(low.log));
   console.log('PASS a slow Mac: down in under 3 s, to half only where that is allowed and needed, and no flapping without a timer');
+}
+{
+  // no timer: the time between frames also has the browser's own hitches in it, and the screen's pace
+  const hitch = play({ a: 0, b: 8, timer: false, hitch: [5000, 6500] });
+  assert.deepEqual(hitch.log, [], 'two hitches cost no resolution');
+  const half = play({ a: 2, b: 28, timer: false });
+  assert(!half.at30, 'a GPU that reaches 60 a second at a lower resolution is not left at 30'); assert(half.scale < 1);
+  const limit = play({ a: 0, b: 5, timer: false, frameBudget: 1000 / 144 });
+  assert.deepEqual([limit.scale, limit.slow, limit.low], [1, false, 0], 'a frame limit over what the screen shows costs nothing');
+  console.log('PASS no timer: hitches, a screen at 60 with a limit of 144, and a GPU that needs a lower resolution for 60');
 }

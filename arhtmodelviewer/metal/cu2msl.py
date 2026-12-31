@@ -319,9 +319,12 @@ class Module:
         b = re.sub(r"\bstatic\s+(?:const|constexpr)\b(?:\s+const\b)?|\bstatic\s+__constant__\s+(?:const\b)?|\b__constant__\b(?:\s+const\b)?|\bconstexpr\s+static\b", "constant", b)
         b = re.sub(r"\bstatic\b", "constant", b) if "constant" not in b else b
         b = re.sub(r"(?<!if )\bconstexpr\b", "const", b)
-        # an array of pointers: at the thread's own variables ({&a, &b}) or at device memory
+        # an array of pointers: at the thread's own variables ({&a, &b}) or arrays ({a, b}), or at device memory
+        def own(x):
+            x = [w.strip() for w in split(x or "")]
+            return bool(x) and all(re.fullmatch(r"\w+", w) and re.search(rf"(?<=[;{{}}])\s*{T}\s+\w[^;]*;", b) and re.search(rf"(?:{T}\s|,)\s*{w}\s*\[[^\]]*\]\s*(?:=(?!=)|,|;)", b) for w in x)
         b = re.sub(r"(?<=[;{}])(\s*)((?:const\s+)?" + T + r")\s*\*\s*(const\s+)?(\w+\s*\[[^\[\]]*\]\s*(?:=\s*\{([^{}]*)\}\s*)?;)",
-                   lambda m: f"{m.group(1)}{'thread' if re.match(r'\s*&', m.group(5) or '') else 'device'} {m.group(2)}* {m.group(3) or ''}{m.group(4)}", b)
+                   lambda m: f"{m.group(1)}{'thread' if re.match(r'\s*&', m.group(5) or '') or own(m.group(5)) else 'device'} {m.group(2)}* {m.group(3) or ''}{m.group(4)}", b)
         b = jumps(b)
         b = re.sub(r"(\b1(?:\.0?)?f?\s*-\s*(?:\(\s*float\s*\)\s*)?)expf?(?=\s*\()", r"\1cc_exp_near0", b)
         b = re.sub(r"\b__shared__\b", "threadgroup", b); b = re.sub(r"(?<=[;{}(])(\s*)(" + T + r")\s*&\s*(\w+)\s*=", r"\1\2 & \3 =", b)
@@ -395,9 +398,13 @@ class Module:
         out = NOINLINE == "all" or (NOINLINE == "ref" and (any(re.match(r"thread [\w ]+& ", x) for x in P) or any(self.param(p)[0] in ("ptr", "arrref") and not re.search(r"\bconst\b", p) for p in split(params) if p.strip() != "void")))
         inl = "[[clang::noinline]] static" if out else "static inline"
         return f"{t} {inl} {ret} {name}({', '.join(P)})" + (";" if proto else " " + self.finish(self.body(body), sel) + "\n")
-    def finish(self, b, sel):
+    def finish(self, b, sel, args=()):
         """calls: hand the thread's indices on to helpers that read them, typed nulls for pointer parameters"""
         shared = [x for d in re.findall(r"\bthreadgroup\s+[\w ]+?\s(\w+\s*\[[^;=(){}]*);", b) for x in re.findall(r"(?:^|,)\s*(\w+)\s*\[", d)]; n = 0
+        # and of device memory that a pointer of this very body reaches (RUC's d_name[i] = float& arguments)
+        dev = set(args)
+        while (more := {m.group(1) for m in re.finditer(r"(?<=[;{}])\s*auto (\w+) = (?:(cc_cast)<|(\w+))", b) if m.group(2) or m.group(3) in dev} - dev): dev |= more
+        shared += sorted(dev - set(shared))
         for name in sel["reach"] if shared else ():               # words of the block's shared memory that a helper writes through references: handed over as the thread's own, then put back
             fs = self.fns[name]; refs = [i for i, p in enumerate(split(fs[0][3])) if self.param(p)[0] == "ref" and not re.search(r"\bconst\b", p)] if len(fs) == 1 else []
             pos = 0; rx = re.compile(r"(?<=[;{})])(\s*)(" + name + r"\s*\()")
@@ -511,7 +518,7 @@ class Module:
             # a const struct is read where it is: a copy of it in every thread (rk_copy_words' 1.5 KB of addresses) costs far more than the kernel's work
             here = kind != "ptr" and re.match(r"\s*const\b", p) and re.search(rf"\bstruct\s+{re.escape(ty)}\b", " ".join(t for f, t in self.items if not f))
             unpack.append(f"auto {nm} = cc_a.{nm};" if kind == "ptr" else f"constant {ty}& {nm} = cc_a.{nm};" if here else f"{ty} {nm} = cc_a.{nm};")
-        b = self.finish(self.body(kern[4]), sel)
+        b = self.finish(self.body(kern[4]), sel, [n for n, t in zip(self.argnames, self.argtypes) if t[0] == "ptr"])
         dyn = re.search(r"extern\s+threadgroup\s+([\w\s]+?)\s*(\w+)\s*\[\s*\]\s*;", b); tgp = ""
         if dyn: b = b.replace(dyn.group(0), ""); tgp = f", threadgroup {dyn.group(1)}* {dyn.group(2)} [[threadgroup(0)]]"
         tgp = tgp or dynh; dyn = dyn or dynh

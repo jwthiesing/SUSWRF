@@ -849,13 +849,72 @@ extern "C" __global__ void shared_halves(float* a, float* b, int n) {
         np.testing.assert_array_equal(y.get(), want)
 
     def test_tables_their_owner_fills(self):
-        """Noah-MP's constants: the kernels that read them are the processor's, never the GPU's with zeros in them"""
-        m = cp.RawModule(code='__constant__ float t[4];\nextern "C" __global__ void read(float* y) { y[threadIdx.x] = t[threadIdx.x]; }')
-        t = cp.ndarray((4,), dtype=f4, memptr=m.get_global("t"))
-        t[...] = cp.asarray(np.array([1, 2.5, -3, 4], f4))
-        y = cp.zeros(4, f4)
-        m.get_function("read")(1, 4, (y,))
-        np.testing.assert_array_equal(y.get(), [1, 2.5, -3, 4])
+        """Noah-MP's constants, which ArWen writes into the module after it is compiled: on the GPU with their values, also when they change"""
+        m = cp.RawModule(code='__constant__ int d[2];\n__constant__ unsigned long long u;\n__constant__ float t[4];\n'
+                              'extern "C" __global__ void read(float* y) { int i = threadIdx.x; float s = d[i & 1]; y[i] = t[i] + s + (float)(u >> 40); }')
+        d, u, t = np.array([3, -70000], i4), np.array([5 << 40], "u8"), np.array([1, 2.5, -0.0, 1e-30], f4)
+        for k in range(2):
+            for n, v in (("d", d), ("u", u), ("t", t)):
+                cp.ndarray(v.shape, dtype=v.dtype, memptr=m.get_global(n))[...] = cp.asarray(v)
+            y = cp.zeros(4, f4)
+            f = m.get_function("read")
+            f(1, 4, (y,))
+            np.testing.assert_array_equal(y.get(), t + np.tile(d.astype(f4), 2) + f4(u[0] >> 40))
+            self.assertIsNone(f._cpu, K.REASONS.get("read"))
+            t, u = t + 7, u * 3
+
+    def test_tables_the_gpu_cannot_have(self):
+        """values binary32 does not have, and a text that means its binary64: the processor's, and never the GPU's earlier values"""
+        m = cp.RawModule(code='__constant__ float t[2];\nextern "C" __global__ void take(float* y) { y[threadIdx.x] = t[threadIdx.x]; }')
+        t = cp.ndarray((2,), dtype=f4, memptr=m.get_global("t"))
+        t[...] = cp.asarray(np.array([1, 2], f4))
+        f, y = m.get_function("take"), cp.zeros(2, f4)
+        for v in ([3, 4], [np.inf, 5], [6, 7]):
+            t[...] = cp.asarray(np.array(v, f4))
+            for _ in range(2):
+                f(1, 2, (y,))
+                np.testing.assert_array_equal(y.get(), np.array(v, f4))
+        self.addCleanup(K.REFUSED.pop, "take", None)
+        m = cp.RawModule(code='__constant__ double t[2];\nextern "C" __global__ void whole(float* y) { y[threadIdx.x] = (float)(t[threadIdx.x] - 1.0); }')
+        cp.ndarray((2,), dtype="f8", memptr=m.get_global("t"))[...] = cp.asarray(np.array([1 + 2.0 ** -40, 3]))
+        m.get_function("whole")(1, 2, (y,))
+        np.testing.assert_array_equal(y.get(), np.array([2.0 ** -40, 2], f4))
+        self.addCleanup(K.REFUSED.pop, "whole", None)
+
+    def test_smallest_64_bit_word(self):
+        """RUC's checks: the first column that failed, and what it had"""
+        m = cp.RawModule(code='extern "C" __global__ void first(unsigned long long* w, const int* bad, int n) { int c = threadIdx.x + blockIdx.x * blockDim.x; '
+                              'if (c < n && bad[c]) atomicMin(w + 1, ((unsigned long long)c << 32) | (unsigned int)bad[c]); }')
+        f = m.get_function("first")
+        for at, want in (([], None), ([4321], 4321), (range(777, N), 777), (range(N), 0)):
+            bad = np.zeros(N, i4)
+            bad[list(at)] = -9
+            w = cp.full(3, 2 ** 64 - 1, "u8")
+            f(((N + 63) // 64,), (64,), (w, cp.asarray(bad), i4(N)))
+            got = [int(x) for x in w.get()]
+            self.assertEqual((got[0], got[2]), (2 ** 64 - 1,) * 2)
+            self.assertEqual(got[1], 2 ** 64 - 1 if want is None else want << 32 | (2 ** 32 - 9))
+        self.assertIsNone(f._cpu, K.REASONS.get("first"))
+
+    def test_references_to_device_memory(self):
+        """RUC hands a helper float& arguments that are words of its slab, reached through pointers made in the kernel"""
+        m = cp.RawModule(code='__device__ void both(float a, float& x, float& y) { x += a; y = x * 2; }\nextern "C" __global__ void refs(float* s, int n) {\n'
+                              '  int i = threadIdx.x; float* p = s + n; float* q = p + n; if (i < n) { both(1.0f, s[i], q[i]); both(5.0f, p[i], q[i]); } }')
+        y = cp.arange(12, dtype=f4)
+        f = m.get_function("refs")
+        f(1, 4, (y, i4(4)))
+        np.testing.assert_array_equal(y.get(), [1, 2, 3, 4, 9, 10, 11, 12, 18, 20, 22, 24])
+        self.assertIsNone(f._cpu, K.REASONS.get("refs"))
+
+    def test_a_list_of_the_threads_own_arrays(self):
+        """Noah-MP's radiation: const float *v[2] = { a, b } over local arrays"""
+        m = cp.RawModule(code='extern "C" __global__ void own(float* y) { int i = threadIdx.x; float a[2] = { 1.0f * i, 2 }, b[2] = { 3, 4 };\n'
+                              '  const float *v[2] = { a, b }; float s = 0; for (int k = 0; k < 2; ++k) s = s * 10 + v[k][0] + v[k][1]; y[i] = s; }')
+        y = cp.zeros(3, f4)
+        f = m.get_function("own")
+        f(1, 3, (y,))
+        np.testing.assert_array_equal(y.get(), [27, 37, 47])
+        self.assertIsNone(f._cpu, K.REASONS.get("own"))
 
     def test_kernels_for_a_number_of_fields(self):
         names = ("sum<1>", "sum<3>")

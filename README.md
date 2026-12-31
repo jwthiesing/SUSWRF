@@ -53,12 +53,12 @@ If macOS won't open the file, that is because it came from the internet. If you 
 
 You can also start it from Terminal in that folder with `bash Atmos-WRF-Mac.command`. Add `--chase` to open straight into chase mode, or `--help` for the other options.
 
-If the GPU doesn't pass the check, or stops during a run, the model moves to the processor by itself. That is slower, and a run that was going has to be started again. The next start tries the GPU again. If the check itself failed twice, `--gpu` makes it run once more. `--cpu` always uses the processor.
+If the GPU doesn't pass the check, or stops during a run, the model moves to the processor by itself. That is slower, and a run that was going has to be started again. The next start tries the GPU again. If the check could not finish twice, it is tried again after three days, or at once with `--gpu`. `--cpu` always uses the processor.
 
 What works: the viewer, storms from soundings (with fronts, terrain, fire and hurricanes), ERA5 files and HRRR weather, and chase mode, with its internet link for friends. What doesn't yet:
 
 - TEMPO microphysics and its physics suite can't start on a Mac. The menus leave them out, and a setup from another computer that uses it runs Milbrandt-Yau instead.
-- WSM7 (only in old saved setups) can't run on a Mac's GPU. The processor runs its main part. It also runs parts of some physics suites, such as the Noah and RUC soil.
+- WSM7 (only in old saved setups) can't run on a Mac's GPU. The processor runs its main part. It also runs parts of some physics suites, such as the Noah soil.
 
 Setup puts everything in the folder's `runtime`, so a new copy in another folder downloads it again.
 

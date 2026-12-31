@@ -102,8 +102,9 @@ find_python() {     # 3.13 first: the version the packages in constraints.txt we
   return 1
 }
 
-# The processor version's packages, without the compiler (Apple's is used).
-wanted=(certifi)
+# The processor version's packages, without the compiler (Apple's is used).  The two libraries of ecCodes are packages of their own on a Mac:
+# their versions stand here, since a change of constraints.txt makes every Windows and AMD computer run its setup again.
+wanted=(certifi eccodeslib==2.50.2.38 eckitlib==2.5.1.38)
 while IFS= read -r line; do wanted+=("$line"); done < <(tr -d '\r' < requirements-cpu.txt | grep -vE '^ *(#|$|ziglang)')
 installed() {       # every package there, each at its version in constraints.txt
   "$PY" - constraints.txt "${wanted[@]}" <<'PYTHON'
@@ -145,16 +146,20 @@ if [ ! -d "$RT/tables/thompson" ]; then    # (made here, not downloaded; without
   step "Thompson microphysics tables (made once: about half a minute, 380 MB)"
   "$PY" -m arhtmodelviewer.maketables || say "The tables were not made. Atmos-WRF works without them, and the next start tries again."
 fi
-if [ ! -f "$RT/tables/ishmael/ishmael-qi-qr.bin" ]; then
+online() {          # asked once; without internet the optional downloads below wait for another start, not for their time to run out
+  [ -n "${ONLINE:-}" ] || { if curl -s -o /dev/null --max-time 6 https://raw.githubusercontent.com/; then ONLINE=yes; else ONLINE=no; fi; }
+  [ "$ONLINE" = yes ] || { [ -n "${TOLD:-}" ] || { TOLD=1; say "" "No internet connection: some optional tables are left for the next start."; }; return 1; }
+}
+if [ ! -f "$RT/tables/ishmael/ishmael-qi-qr.bin" ] && online; then
   step "Jensen-ISHMAEL microphysics tables (downloaded once, 76 MB)"
   "$PY" -m arhtmodelviewer.wrf_tables_mac || say "Atmos-WRF works without them, and the next start tries again."
 fi
-if [ ! -f "$RT/home/.gpuwm/tables/cam3/.complete" ]; then
+if [ ! -f "$RT/home/.gpuwm/tables/cam3/.complete" ] && online; then
   step "CAM radiation tables, for one of the physics suites (downloaded once, 20 MB)"
   if "$PY" -m arhtmodelviewer.cam3_mac; then touch "$RT/home/.gpuwm/tables/cam3/.complete"
   else say "Atmos-WRF works without them, and the next start tries again."; fi
 fi
-if [ ! -f "$RT/home/.gpuwm/wif/QNWFA_QNIFA_SIGMA_MONTHLY.dat" ]; then
+if [ ! -f "$RT/home/.gpuwm/wif/QNWFA_QNIFA_SIGMA_MONTHLY.dat" ] && online; then
   step "WRF's monthly aerosols for Thompson microphysics (downloaded once, 155 MB)"
   "$PY" -m arhtmodelviewer.aerosols || say "Atmos-WRF works without them, and the next start tries again."
 fi
@@ -168,10 +173,10 @@ if [ "$BACKEND" = metal ]; then            # (at the first start, and after an u
   case $rc in
     0) ;;
     10) say "Some of the model runs on the processor: this Mac's GPU gave wrong results there." ;;
-    130) exit 130 ;;                        # (Ctrl+C)
+    130) STOPPED=1; exit 130 ;;                        # (Ctrl+C)
     *) BACKEND=cpu
        say "The model cannot use this Mac's GPU (see above), so it runs on the processor, which is slower." \
-         "To check the GPU again:   bash Atmos-WRF-Mac.command --gpu" ;;
+         "The check runs again in a few days, or now with:   bash Atmos-WRF-Mac.command --gpu" ;;
   esac
 fi
 export ARHTMODELVIEWER_BACKEND="$BACKEND"

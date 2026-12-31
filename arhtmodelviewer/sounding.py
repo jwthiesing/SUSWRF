@@ -590,12 +590,13 @@ def parse_any(text: str, title: str | None = None) -> Sounding:
 def misread(text: str) -> str | None:
     """Why a text that parse_sharppy takes (rows of pres, hght, temp, dwpt, wdir, wspd) seems to hold something else, in words
     for the page, or None.  Such rows need no header, so a file with other columns loads without an error."""
-    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    raw = re.search(r"%RAW%(.*?)(%END%|$)", text, re.S)      # (parse_sharppy reads no more than this: not the title)
+    lines = [ln for ln in (raw.group(1) if raw else text).strip().splitlines() if ln.strip()]
     if not lines or text.lstrip().startswith("{") or "%RAW%" not in text and (
             "PRES" in text and "HGHT" in text and "DWPT" in text or len(lines[0].split()) == 3):
         return None                                     # (parse_any's other formats, which name their columns or have fixed ones)
     want = list(JSON_COLUMNS)
-    known = {n: k for k, names in JSON_COLUMNS.items() for n in names} | {"u": "u", "v": "v"}
+    known = {n: k for k, names in JSON_COLUMNS.items() for n in names} | {f.replace("u", w): w for w in "uv" for f in ("u", "u_wind", "wind_u", "uwnd", "ugrd")}
     said = "This sounding was read as pressure, height, temperature, dewpoint, wind direction and wind speed, but "
     winds, bad = [], None
     for ln in lines:
@@ -609,10 +610,10 @@ def misread(text: str) -> str | None:
             continue
         except ValueError:
             pass
-        names = [known.get(re.sub(r"[^a-z_].*", "", s.lower())) for s in parts[:6]]
-        if not winds and bad is None and all(names) and names != want:
+        names = [known.get(re.sub(r"[^a-z_].*", "", s.lower().replace("-wind", "_wind"))) for s in parts[:6]]
+        if not winds and bad is None and sum(n is not None for n in names) >= 4 and any(n and n != w for n, w in zip(names, want)):
             bad = names
-    if bad and bad[4:] == ["u", "v"]:
+    if bad and bad[4:6] == ["u", "v"]:
         return said + "its columns say the wind is in u and v components. Its winds are wrong here. Use another format, such as SHARPpy."
     if bad:
         return said + "its columns are in another order. Its values are wrong here. Use another format, such as SHARPpy."

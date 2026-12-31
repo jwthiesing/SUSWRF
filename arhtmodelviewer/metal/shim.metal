@@ -156,6 +156,15 @@ CC_ATS(atomicAdd, atomic_fetch_add_explicit) CC_ATS(atomicMax, atomic_fetch_max_
 CC_ATS(atomicOr, atomic_fetch_or_explicit) CC_ATS(atomicAnd, atomic_fetch_and_explicit) CC_ATS(atomicExch, atomic_exchange_explicit)
 // 64-bit bitwise atomics as two 32-bit halves: each bit is exact, only the returned old value may mix two moments
 #define CC_AT64(S, n) static inline ulong n(S ulong* p, ulong v) { S uint* h = (S uint*)p; uint a = n(h, (uint)v), b = n(h + 1, (uint)(v >> 32)); return ((ulong)b << 32) | a; }
+// the smallest 64-bit word, for a first failing column in the upper half and what it had in the lower one (RUC's checks).  Metal has the whole
+// operation only on newer GPUs.  The upper half is exact; the lower one can be another's where several failed at the same moment (it only goes into
+// the error's text; that something failed has a flag of its own)
+static inline void atomicMin(device ulong* p, ulong v) {
+    device metal::atomic_uint* h = (device metal::atomic_uint*)p; const uint hi = (uint)(v >> 32), lo = (uint)v;
+    const uint was = metal::atomic_fetch_min_explicit(h + 1, hi, metal::memory_order_relaxed);
+    if (hi < was) metal::atomic_store_explicit(h, lo, metal::memory_order_relaxed);
+    else if (hi == was) metal::atomic_fetch_min_explicit(h, lo, metal::memory_order_relaxed);
+}
 CC_AT64(device, atomicOr) CC_AT64(threadgroup, atomicOr) CC_AT64(device, atomicAnd) CC_AT64(threadgroup, atomicAnd)
 static inline float atomicAdd(device float* p, float v) { return metal::atomic_fetch_add_explicit((device metal::atomic<float>*)p, v, metal::memory_order_relaxed); }
 template <class P> static inline auto __ldg(P p) { return *p; }

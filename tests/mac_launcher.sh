@@ -50,13 +50,17 @@ code() { [ "$CODE" -eq "$1" ]; }
 t "first start"; mac; run
 ok "exits well" code 0
 ok "makes the environment" did "python3.13 -m venv $(cd "$T/app" && pwd -P)/runtime/venv"
-ok "installs the processor version's packages" did "pip install -c constraints.txt certifi $(tr -d '\r' < "$REPO/requirements-cpu.txt" | grep '^gpuwm==') $(tr -d '\r' < "$REPO/requirements-cpu.txt" | grep '^eccodes==') $(tr -d '\r' < "$REPO/requirements-cpu.txt" | grep '^netCDF4==')"
+ok "installs the processor version's packages" did "pip install -c constraints.txt certifi eccodeslib==2.50.2.38 eckitlib==2.5.1.38 $(tr -d '\r' < "$REPO/requirements-cpu.txt" | grep '^gpuwm==') $(tr -d '\r' < "$REPO/requirements-cpu.txt" | grep '^eccodes==') $(tr -d '\r' < "$REPO/requirements-cpu.txt" | grep '^netCDF4==')"
 ok "without the compiler" not did "ziglang"; ok "with the HRRR decoder" did "eccodes"
 ok "tests the processor version" did "arhtmodelviewer.cpu.selftest"
 ok "makes the Thompson tables" did "arhtmodelviewer.maketables"; ok "fetches ISHMAEL's" did "arhtmodelviewer.wrf_tables_mac"; ok "and the aerosols" did "arhtmodelviewer.aerosols"; ok "and the CAM tables" did "arhtmodelviewer.cam3_mac"
 ok "checks the GPU" did "metal.check --if-due --quiet"
 ok "starts the viewer on the GPU" did "serve 8830 --no-browser --backend metal"; ok "for child processes too" did "  env: metal"
 ok "opens the browser" did "open http://127.0.0.1:8830/"
+t "no internet"; mac; stub bin/curl 'exit 6'; run
+ok "starts" did "serve 8830"; ok "says so once" [ "$(grep -c 'No internet connection' <<<"$OUT")" = 1 ]
+ok "does not wait for the downloads" not did "wrf_tables_mac"; ok "nor the aerosols" not did "arhtmodelviewer.aerosols"; ok "makes its own tables" did "maketables"
+t "first start"; mac; run
 run 8841 --lan --chase
 ok "second start installs nothing" not did "pip install"; ok "nor makes the tables again" not did "maketables"; ok "nor fetches ISHMAEL's" not did "wrf_tables_mac"; ok "nor the aerosols" not did "arhtmodelviewer.aerosols"; ok "and does not test again" not did "selftest"
 ok "passes the port and --lan on" did "serve 8841 --no-browser --backend metal --lan"; ok "opens chase mode" did "open http://127.0.0.1:8841/chase"

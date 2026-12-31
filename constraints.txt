@@ -61,7 +61,5 @@ xarray==2026.9.0
 ziglang==0.16.0
 cffi==2.1.1
 eccodes==2.50.0
-eccodeslib==2.50.2.38
-eckitlib==2.5.1.38
 findlibs==0.1.3
 pycparser==3.12
