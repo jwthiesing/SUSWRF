@@ -12,7 +12,7 @@ function cut(from, to) {
 const CODE = [
   cut('  function openPicker(msg) {', '  function pickGeom() {'),
   cut('  async function specGo() {', '  // a click on the minimap: a chaser there'),
-  cut('  async function goSomewhere() {', '  function dash(g, W, H) {'),
+  cut('  async function goSomewhere() {', '  function dash(g, W, H'),
   cut('  const KEY_BIND = [', '  function sceneryTrees('),
   cut("    window.addEventListener('keydown', e => {\n      // driving keys always reach the car", "    window.addEventListener('keyup', e => st.keys.delete"),
 ].join('\n');

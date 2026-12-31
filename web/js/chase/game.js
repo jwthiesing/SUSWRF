@@ -1435,21 +1435,22 @@ const Chase = (() => {
     }
     return null;
   }
+  const ZOOM_WIDE = 0.7, ZOOM_FAR = 8;          // the lens: wider than 0.7 stretches the edges of the picture badly
   function stepZoom(dt) {
     const cam = st.cam;
     if (!Number.isFinite(cam.zoom)) cam.zoom = 1;
     if (!Number.isFinite(cam.zoomT)) cam.zoomT = 1;
     const k = st.keys;
-    if (k.has('Equal') || k.has('NumpadAdd')) cam.zoomT = Math.min(8, cam.zoomT * Math.pow(2.2, dt));
-    if (k.has('Minus') || k.has('NumpadSubtract')) cam.zoomT = Math.max(1, cam.zoomT / Math.pow(2.2, dt));
+    if (k.has('Equal') || k.has('NumpadAdd')) cam.zoomT = Math.min(ZOOM_FAR, cam.zoomT * Math.pow(2.2, dt));
+    if (k.has('Minus') || k.has('NumpadSubtract')) cam.zoomT = Math.max(ZOOM_WIDE, cam.zoomT / Math.pow(2.2, dt));
     cam.zoom += (cam.zoomT - cam.zoom) * Math.min(1, dt * 14);
-    return Math.max(1, cam.zoom);
+    return Math.max(ZOOM_WIDE, cam.zoom);
   }
   function setZoom(z, announce = true) {
     const z0 = st.cam.zoomT;
-    st.cam.zoomT = Math.max(1, Math.min(8, z));
+    st.cam.zoomT = Math.max(ZOOM_WIDE, Math.min(ZOOM_FAR, z));
     // (3.4.8: no camera cut here: the zoom eases in, and tick/render.js reset the cloud history on a large per-frame fov jump)
-    if (announce) say(st.cam.zoomT <= 1.02 ? 'Camera zoom 1× (reset)' : `Camera zoom ${st.cam.zoomT.toFixed(1)}×`, 1100);
+    if (announce) say(Math.abs(st.cam.zoomT - 1) <= 0.02 ? 'Camera zoom 1× (reset)' : `Camera zoom ${st.cam.zoomT.toFixed(1)}×`, 1100);
   }
   // (f: you on foot, or a spectator's chaser on foot: their Walker.Person, remoteCars)
   function footCamera(dt, f = st.foot) {
@@ -1494,7 +1495,7 @@ const Chase = (() => {
       if (camB && !st.padCam) cycleCam();
       if (rst && !st.padRst) resetCar();
       st.padCam = camB; st.padRst = rst;
-      const lx = g.axes[2] || 0, ly = g.axes[3] || 0, fp = fpView(), zScale = 1 / Math.max(1, st.cam.zoom || 1);
+      const lx = g.axes[2] || 0, ly = g.axes[3] || 0, fp = fpView(), zScale = 1 / Math.max(ZOOM_WIDE, st.cam.zoom || 1);
       if (Math.abs(lx) > 0.15 || Math.abs(ly) > 0.15) {
         st.cam.look -= lx * 2.2 * dt * zScale;
         st.cam.pitch = Math.max(-0.6, Math.min(0.9, st.cam.pitch + (fp ? 1 : -1) * -ly * 1.4 * dt * zScale));
@@ -2220,7 +2221,7 @@ const Chase = (() => {
     g.setTransform(dpr * hs, 0, 0, dpr * hs, 0, 0); g.clearRect(0, 0, W, H);
     const project = (VP, G, p) => { const s = Render.project(VP, G, p); return s && [s[0] / hs, s[1] / hs]; };
     const c = activeActor(), own = st.car, now = performance.now();          // (distances and warnings: where you are)
-    if (st.cam.mode === 'driver' && !st.foot && !st.spec) dash(g, W, H);
+    if (st.cam.mode === 'driver' && !st.foot && !st.spec) dash(g, W, H, view.fov);
     radioCheck(c, now);                                // (heard in the cinematic view too)
     if (st.cinema) return;                             // V: the cinematic view, no HUD at all (the dashboard is the car's)
     // HUD opacity: every alpha the HUD sets from here on (its own fades too) times the setting
@@ -3053,14 +3054,21 @@ const Chase = (() => {
     else if (Array.isArray(p)) teleport(p[0], p[1]);
   }
 
-  function dash(g, W, H) {
-    // the dashboard and the A pillars, seen from the driver's seat
+  function dash(g, W, H, fov = 1.2) {
+    // the dashboard and the A pillars, seen from the driver's seat: drawn for the 1× lens, and grown or shrunk about the
+    // picture's middle with it.  What a wider lens shows past the picture's 1× edges is drawn too (beyond a pillar: the side window)
+    const k = Math.tan(0.6) / Math.tan(fov / 2);
+    g.save(); g.translate(W / 2, H / 2); g.scale(k, k); g.translate(-W / 2, -H / 2);
     g.fillStyle = 'rgba(10,10,12,.96)';
-    g.beginPath(); g.moveTo(0, H); g.lineTo(0, H * 0.8); g.quadraticCurveTo(W * 0.5, H * 0.72, W, H * 0.8); g.lineTo(W, H); g.fill();
-    g.beginPath(); g.moveTo(0, 0); g.lineTo(W * 0.07, 0); g.lineTo(0, H * 0.75); g.fill();
-    g.beginPath(); g.moveTo(W, 0); g.lineTo(W * 0.9, 0); g.lineTo(W, H * 0.72); g.fill();
+    g.beginPath(); g.moveTo(-W, H * 2); g.lineTo(-W, H * 0.96); g.lineTo(0, H * 0.8); g.quadraticCurveTo(W * 0.5, H * 0.72, W, H * 0.8); g.lineTo(W * 2, H * 0.96); g.lineTo(W * 2, H * 2); g.fill();
+    const pillar = (xTop, xLow, yLow, wide) => {         // (its inner edge: from xTop at the top to xLow at yLow)
+      const x = y => xTop + (xLow - xTop) * y / yLow, a = -H, b = H * 0.84;
+      g.beginPath(); g.moveTo(x(a), a); g.lineTo(x(b), b); g.lineTo(x(b) + wide, b); g.lineTo(x(a) + wide, a); g.fill();
+    };
+    pillar(W * 0.07, 0, H * 0.75, -W * 0.1); pillar(W * 0.9, W, H * 0.72, W * 0.13);
     g.fillStyle = 'rgba(30,30,34,.98)'; g.beginPath(); g.arc(W * 0.33, H * 1.02, H * 0.2, Math.PI, 2 * Math.PI); g.fill();
     g.strokeStyle = '#111'; g.lineWidth = H * 0.025; g.beginPath(); g.arc(W * 0.33, H * 1.02, H * 0.2, Math.PI * 1.05, Math.PI * 1.95); g.stroke();
+    g.restore();
   }
 
   // ---------------------------------------------------------------- the other chasers
@@ -3585,8 +3593,8 @@ const Chase = (() => {
       if (st.spec && (e.code === 'Comma' || e.code === 'Period' || e.key === ',' || e.key === '.')) specNext(e.code === 'Period' || e.key === '.' ? 1 : -1);
       if (e.code === 'KeyZ') {
         if (e.shiftKey) {
-          const steps = [1, 2, 4, 8];
-          const next = steps.find(s => s > st.cam.zoomT + 0.15) || 1;
+          const steps = [ZOOM_WIDE, 1, 2, 4, ZOOM_FAR];
+          const next = steps.find(s => s > st.cam.zoomT + 0.15) || ZOOM_WIDE;
           setZoom(next);
         } else {
           setZoom(st.cam.zoomT > 1.15 ? 1 : 3.5);
@@ -3634,7 +3642,7 @@ const Chase = (() => {
     const mouseLock = () => { try { const p = hudEl.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* refused */ } };
     const lockLook = e => {
       const sf = st.spec && st.spec.mode !== 'follow' && specView() === null;
-      const fp = sf ? st.spec.mode === 'free' : fpView(), zScale = lookK() / Math.max(1, st.cam.zoom || 1);
+      const fp = sf ? st.spec.mode === 'free' : fpView(), zScale = lookK() / Math.max(ZOOM_WIDE, st.cam.zoom || 1);
       st.cam.look -= (e.movementX || 0) * 0.004 * zScale;
       st.cam.pitch = Math.max(sf ? -1.45 : -0.6, Math.min(sf ? 1.45 : 0.9, st.cam.pitch + (fp ? -1 : 1) * (e.movementY || 0) * 0.003 * zScale));
       st.cam.lookT = performance.now();
@@ -3687,7 +3695,7 @@ const Chase = (() => {
       if (!drag) return;
       // (a spectator's free camera looks as a first-person view, its tornado cam swings as the chase view; both further)
       const sf = st.spec && st.spec.mode !== 'follow' && specView() === null;
-      const fp = sf ? st.spec.mode === 'free' : fpView(), zScale = lookK() / Math.max(1, st.cam.zoom || 1);
+      const fp = sf ? st.spec.mode === 'free' : fpView(), zScale = lookK() / Math.max(ZOOM_WIDE, st.cam.zoom || 1);
       // (by each move, not from where the drag began: a view switched in the middle of one starts straight ahead)
       st.cam.look -= (e.clientX - drag.x) * 0.006 * zScale;
       st.cam.pitch = Math.max(sf ? -1.45 : -0.6, Math.min(sf ? 1.45 : 0.9, st.cam.pitch + (fp ? -1 : 1) * (e.clientY - drag.y) * 0.004 * zScale));
@@ -3706,7 +3714,8 @@ const Chase = (() => {
       if (st.spec && !e.shiftKey && specWheel(e.deltaY)) return;     // (a spectator's free camera: speed; tornado cam: distance)
       // In first-person views (hood, driver, passenger, on-foot 1st-person) or with Shift held: optical camera zoom!
       if (fpView() || e.shiftKey) {
-        setZoom(st.cam.zoomT * (e.deltaY < 0 ? 1.18 : 1 / 1.18), true);
+        const z0 = st.cam.zoomT, z = z0 * (e.deltaY < 0 ? 1.18 : 1 / 1.18);
+        setZoom((z0 - 1) * (z - 1) < -1e-6 ? 1 : z, true);             // (it stops at 1× on its way past)
         return;
       }
       st.cam.dist = Math.max(0.6, Math.min(3, st.cam.dist * (e.deltaY > 0 ? 1.1 : 0.9)));
