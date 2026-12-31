@@ -301,6 +301,67 @@ def _base_part(st, name, j0, j1, i0, i1):
     return b[..., j0:j1, i0:i1] if b.shape[-1] > 1 else b
 
 
+# ------------------------------------------------------------------ pressure between levels
+# ArWen works the pressure out of theta, vapour, the dry mass and each layer's depth in geopotential.  Those put one by
+# one onto other levels (straight lines between the levels they came from) no longer fit together: a layer's depth comes
+# out as its old layer's, its theta does not, and the pressure was up to 10 hPa off, up and down from layer to layer --
+# in all the air a tornado zoom took in when it was placed or moved, and along its edges all the time.  It left as waves.
+# So the pressure itself (less the dry air's weight above: PRESSURE) goes onto the new levels, and the geopotential is
+# made to fit it (_fit_phi).
+PRESSURE = "_dp_dry"
+
+
+def _c3(a):
+    return a[:, None, None] if a.ndim == 1 else a
+
+
+def _dry_p(st, mu):
+    """The dry air's hydrostatic pressure on a state's mass levels under the column dry mass ``mu`` (ny, nx)."""
+    return _c3(st.c3h) * mu[None] + _c3(st.c4h) + float(st.p_top)
+
+
+def _theta_m(st, theta, qv):
+    """Full theta as ArWen's equation of state reads it (moist, unless its thp already is)."""
+    from gpuwm.core import constants as c
+    return theta if qv is None or getattr(st, "use_theta_m", 0) else theta * (1.0 + c.RVOVRD * qv)
+
+
+def _base_depth(st, j0, j1, i0, i1):
+    """The base state's layer depths in geopotential (the float64 difference: phb's own float32 one plus its rest)."""
+    f = lambda b: b if b.ndim == 1 or b.shape[-1] == 1 else b[..., j0:j1, i0:i1]
+    phb, rest = f(st.phb), f(st.dphb_resid)
+    return _c3((phb[1:] - phb[:-1]) + rest)
+
+
+def _over_dry(st, j0: int, j1: int, i0: int, i1: int):
+    """The pressure over the dry air's weight (the water's, and the motion's) in cells [j0:j1, i0:i1], as the state's
+    own fields give it (gpuwm diagnostics.cu calc_p_alpha)."""
+    from gpuwm.core import constants as c
+    mu = st.total_mu()[j0:j1, i0:i1]
+    php = st.php[:, j0:j1, i0:i1]
+    depth = _base_depth(st, j0, j1, i0, i1) + (php[1:] - php[:-1])
+    alpha = -_c3(st.rdnw) * depth / (_c3(st.c1h) * mu[None] + _c3(st.c2h))
+    th = _theta_m(st, st.thp[:, j0:j1, i0:i1] + _base_part(st, "thp", j0, j1, i0, i1),
+                  None if st.qv is None else st.qv[:, j0:j1, i0:i1])
+    return (c.P0 * (c.RD * th / (c.P0 * alpha)) ** c.GAMMA - _dry_p(st, mu)).astype(st.php.dtype)
+
+
+def _fit_phi(st, over, theta, qv, mu, bottom, depth_b, low):
+    """php (nz + 1 levels) whose layers give the pressure ``over`` (_over_dry) with full ``theta``, ``qv`` and dry mass
+    ``mu``: from ``bottom`` at the ground up; ``low``: _low_sum(nz)."""
+    from gpuwm.core import constants as c
+    p = _dry_p(st, mu) + over
+    alpha = c.RD * _theta_m(st, theta, qv) / c.P0 * (p / c.P0) ** (-1.0 / c.GAMMA)
+    d = -alpha * (_c3(st.c1h) * mu[None] + _c3(st.c2h)) / _c3(st.rdnw) - depth_b
+    return VMaps._apply(low, d.astype(low.dtype)) + bottom[None]
+
+
+def _low_sum(nz: int):
+    """(nz + 1, nz): each w level's sum of the layers under it."""
+    import cupy as cp
+    return cp.asarray(np.tri(nz + 1, nz, -1), dtype=cp.float32)
+
+
 def _bind_methods():
     from .environment import Environment
     skip = {"__init__", "__getattr__", "_boundary_snapshot", "lateral_boundaries"}
@@ -558,6 +619,7 @@ def snapshot_patch(p: Patch) -> dict | None:
         "terrain": _terrain_base(st),
         "arrays": arrays,
         "base": base,
+        PRESSURE: cp.asnumpy(_over_dry(st, 0, ny, 0, nx)),
         "id": p.id,
     }
 
@@ -1039,6 +1101,12 @@ class Nests:
         q = parent.rect
         return Rect(pr.i0 - q.i0 - halo, pr.j0 - q.j0 - halo, pr.nx + 2 * halo, pr.ny + 2 * halo)
 
+    def _low(self):
+        got = getattr(self, "_low_cache", None)
+        if got is None:
+            got = self._low_cache = _low_sum(len(self.env.coord.znu))
+        return got
+
     def _fill_from_parent(self, nest_patch: Patch, parent: Patch, pr: Rect) -> int:
         """Every array the nest carries, interpolated from the parent's (same name, same stagger)."""
         import cupy as cp
@@ -1078,7 +1146,7 @@ class Nests:
         cp.cuda.Stream.null.synchronize()
         return done
 
-    def _seed_from_snapshots(self, nest_patch: Patch, seeds: list[dict]) -> int:
+    def _seed_from_snapshots(self, nest_patch: Patch, seeds: list[dict], over=None) -> int:
         """Overlay carried fields from prior high-res zoom snapshots onto ``nest_patch`` where they overlap:
         exact-copy at matching spacing, bilinear downscale when old is coarser than new (yet finer than parent),
         and box-averaged upscale when old is finer than new (with eta vertical remapping when levels differ)."""
@@ -1096,7 +1164,7 @@ class Nests:
         dst_terrain = _terrain_base(nst)
         dst_x0, dst_y0 = dst_rect.i0 * dx_dst + ox_dst, dst_rect.j0 * dx_dst + oy_dst
         dst_x1, dst_y1 = dst_x0 + cnx * dx_dst, dst_y0 + cny * dx_dst
-        dst_items = list(_carried_arrays(nst))
+        dst_items = list(_carried_arrays(nst)) + ([("attr", PRESSURE, over)] if over is not None else [])
         applied = 0
         # Coarsest to finest so finer old nests overwrite coarser old nests wherever they overlap
         for snap in sorted(seeds, key=lambda s: -s["dx"]):
@@ -1127,6 +1195,8 @@ class Nests:
             k_box = min(15, max(1, int(round(ratio_s)))) if ratio_s > 1.05 else 1
             h_pad = max(2, k_box)
             src_arrays = snap["arrays"]
+            if over is not None and snap.get(PRESSURE) is not None:
+                src_arrays = {**src_arrays, ("attr", PRESSURE): snap[PRESSURE]}
             src_base = snap.get("base") or {}
             geom_cache = {}
             did_snap = 0
@@ -1221,6 +1291,19 @@ class Nests:
             cp.cuda.Stream.null.synchronize()
         return applied
 
+    def _over_from_parent(self, nest_patch: Patch, parent: Patch, pr: Rect):
+        """The parent's pressure over the dry air's weight (_over_dry), on the nest's points and levels."""
+        win = self._window(parent, pr)
+        jp, ip = self._positions(nest_patch.rect, win, parent, False, False)
+        a = _interp(_over_dry(parent.state, win.j0, win.j1, win.i0, win.i1), jp, ip)
+        return a if self.vmaps is None else self.vmaps.up(a)
+
+    def _fit_pressure(self, st, over) -> None:
+        """The state's geopotential made to give the pressure ``over`` with its theta, vapour and dry mass."""
+        ny, nx = st.mup.shape
+        st.php[...] = _fit_phi(st, over, st.thp + _base_part(st, "thp", 0, ny, 0, nx), st.qv, st.total_mu(),
+                               st.php[0].copy(), _base_depth(st, 0, ny, 0, nx), self._low()).astype(st.php.dtype)
+
     def _new_patch(self, nest_rect: Rect, parent: Patch, pr: Rect, old: Nest | None, held=None) -> Patch:
         from gpuwm.core.diagnostics import update_diagnostics
         from .patch import _copy_carried
@@ -1230,8 +1313,13 @@ class Nests:
         p.around = lambda: self._parent_of(pr)           # the grid it lies in now (volume._around)
         self._fill_from_parent(p, parent, pr)
         seeds = getattr(eng, "_nest_seeds", None)
+        # (what is resolved already comes with its own geopotential, below: only air from other levels is fitted)
+        over = self._over_from_parent(p, parent, pr) if self.vmaps is not None or (
+            seeds and any(len(q["znu"]) != len(self.env.coord.znu) for q in seeds)) else None
         if seeds:
-            self._seed_from_snapshots(p, seeds)
+            self._seed_from_snapshots(p, seeds, over)
+        if over is not None:
+            self._fit_pressure(p.state, over)
         if held is not None:
             held.put(p.state, nest_rect)
         elif old is not None:                             # what the nest already resolved stays
@@ -1795,7 +1883,9 @@ class Nests:
         nr = n.patch.rect
         c1h, c2h, c1f, c2f = self._cols()
         thp = pst.thp[:, j0:j1, i0:i1] + _base_part(pst, "thp", j0, j1, i0, i1)
-        php = pst.php[:, j0:j1, i0:i1] + _base_part(pst, "php", j0, j1, i0, i1)
+        ground = pst.php[0, j0:j1, i0:i1] + _base_part(pst, "php", j0, j1, i0, i1)[0]
+        over, depth = _over_dry(pst, j0, j1, i0, i1), _base_depth(nst, 0, nr.ny, 0, nr.nx)
+        qv_w = None if pst.qv is None else pst.qv[:, j0:j1, i0:i1]
         mup_w = pst.mup[j0:j1, i0:i1]
         mu_tot = pst.total_mu()[j0:j1, i0:i1]
         nphb = _base_part(nst, "php", 0, nr.ny, 0, nr.nx)
@@ -1814,9 +1904,12 @@ class Nests:
             return chm_at(mjp, mip) * (vm.up(_interp(thp, jp, ip)) - 300.0)
 
         def phi(jp, ip, mjp, mip, sel):
-            chf = c1f * _interp(mu_tot, mjp, mip)[None] + c2f
-            nb = nphb if nphb is None or nphb.shape[-1] == 1 else _cut(nphb, sel)
-            return chf * (vm.up(_interp(php, jp, ip)) - nb)
+            mu = _interp(mu_tot, mjp, mip)
+            cut = lambda b: b if b.shape[-1] == 1 else _cut(b, sel)
+            return (c1f * mu[None] + c2f) * _fit_phi(
+                nst, vm.up(_interp(over, jp, ip)), vm.up(_interp(thp, jp, ip)),
+                None if qv_w is None else vm.up(_interp(qv_w, jp, ip)), mu,
+                _interp(ground, jp, ip) - cut(nphb)[0], cut(depth), self._low())
 
         def u(jp, ip, mjp, mip, sel):
             return chm_at(mjp, mip) * vm.up(_interp(u_w, jp, ip))
@@ -1855,7 +1948,9 @@ class Nests:
             return vm.up(_interp(a, jp, ip))
 
         theta = onto(pst.thp[:, j0:j1, i0:i1] + _base_part(pst, "thp", j0, j1, i0, i1))
-        phi = onto(pst.php[:, j0:j1, i0:i1] + _base_part(pst, "php", j0, j1, i0, i1))
+        nphb = _base_part(nst, "php", 0, nr.ny, 0, nr.nx)
+        ground = _interp(pst.php[0, j0:j1, i0:i1] + _base_part(pst, "php", j0, j1, i0, i1)[0],
+                         *self._positions(nr, win, parent, False, False)) - nphb[0]
         mup = _interp(pst.mup[j0:j1, i0:i1], *self._positions(nr, win, parent, False, False))
         mu_tot = pst.total_mu()[j0:j1, i0:i1]
         mu_at = lambda xs, ys: _interp(mu_tot, *self._mass_positions(nr, win, parent, xs, ys))
@@ -1864,12 +1959,14 @@ class Nests:
         c1h, c2h, c1f, c2f = col(co.c1h), col(co.c2h), col(co.c1f), col(co.c2f)
         mu = mu_at(False, False)[None]
         chm, chf = c1h * mu + c2h, c1f * mu + c2f
-        nphb = _base_part(nst, "php", 0, nr.ny, 0, nr.nx)
+        php = _fit_phi(nst, onto(_over_dry(pst, j0, j1, i0, i1)), theta,
+                       None if pst.qv is None else onto(pst.qv[:, j0:j1, i0:i1]), mu[0], ground,
+                       _base_depth(nst, 0, nr.ny, 0, nr.nx), self._low())
         out = {
             "u": (c1h * mu_at(True, False)[None] + c2h) * onto(pst.u[:, j0:j1, i0:i1 + 1], xs=True),
             "v": (c1h * mu_at(False, True)[None] + c2h) * onto(pst.v[:, j0:j1 + 1, i0:i1], ys=True),
             "theta": chm * (theta - 300.0),
-            "phi": chf * (phi - nphb),
+            "phi": chf * php,
             "mu": mup[None],
         }
         for name in names:
