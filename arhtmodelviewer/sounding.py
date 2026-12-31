@@ -78,6 +78,25 @@ class Sounding:
     v: np.ndarray
     title: str = "sounding"
     source: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+    def surface_warnings(self, ground_m: float | None = None) -> list[str]:
+        notes = self.warnings.copy()
+        z = self.zsfc
+        if ground_m is not None:
+            if z == 0 and ground_m > 50:
+                notes.append(f"The sounding starts at 0 m, but the map ground is {ground_m:.0f} m. "
+                             "Heights are probably measured above ground instead of above sea level.")
+            elif abs(z - ground_m) > 100:
+                side = "below" if z < ground_m else "above"
+                notes.append(f"The sounding starts at {z:.0f} m, {side} the map ground at {ground_m:.0f} m.")
+        # Approximate the air down to sea level by the surface virtual temperature.
+        tv = self.T[0] * (1.0 + self.qv[0] / EPS) / (1.0 + self.qv[0])
+        slp = self.psfc / 100.0 * math.exp(G * z / (RD * tv))
+        if not 970 <= slp <= 1035:
+            notes.append(f"Sea-level pressure would be about {slp:.0f} hPa. "
+                         "The surface pressure and height do not fit together.")
+        return notes
 
     # ------------------------------------------------------------ basics
     @property
@@ -110,7 +129,7 @@ class Sounding:
         qv = np.minimum(qv, qv_sat(p, T))
         u = np.nan_to_num(self.u[idx])
         v = np.nan_to_num(self.v[idx])
-        return Sounding(z, p, T, qv, u, v, self.title, self.source)
+        return Sounding(z, p, T, qv, u, v, self.title, self.source, self.warnings.copy())
 
     # ---------------------------------------------- model profile functions
     def profile_functions(self, ztop: float = 30000.0):
@@ -174,7 +193,7 @@ class Sounding:
         qv = np.minimum(qv, qv_sat(s.p, T))
         z = _hydrostatic_heights(s.p, T, qv, s.z[0])
         title = f"{s.title} (mixed {depth_hpa:.0f} hPa" + (f", +{heat_k:.1f} K" if heat_k else "") + ")"
-        return Sounding(z, s.p, T, qv, s.u, s.v, title, s.source).cleaned()
+        return Sounding(z, s.p, T, qv, s.u, s.v, title, s.source, s.warnings.copy()).cleaned()
 
     def surface_heated(self, flux: float = 300.0, hours: float = 3.0, bowen: float = 0.6) -> "Sounding":
         """The afternoon's heating: ``hours`` of ``flux`` W/m2 of surface sensible heat (and flux / ``bowen``
@@ -219,7 +238,7 @@ class Sounding:
         z = _hydrostatic_heights(pa, Ta, qa, s.z[0])
         u, v = np.interp(za, agl, s.u), np.interp(za, agl, s.v)
         title = f"{s.title} ({hours:g} h of {flux:g} W/m2 surface heating)"
-        return Sounding(z, pa, Ta, qa, u, v, title, s.source).cleaned()
+        return Sounding(z, pa, Ta, qa, u, v, title, s.source, s.warnings.copy()).cleaned()
 
     def moistened(self, dtd: float, depth_hpa: float = 100.0) -> "Sounding":
         """More low-level moisture: the dewpoint of the lowest ``depth_hpa`` raised by ``dtd`` (C),
@@ -232,7 +251,7 @@ class Sounding:
         e = es_water(s.Td + dtd * w)
         qv = np.where(w > 0.0, np.maximum(s.qv, EPS * e / (s.p - e)), s.qv)
         title = f"{s.title} (dewpoint +{dtd:g} C in the lowest {depth_hpa:g} hPa)"
-        return Sounding(s.z, s.p, s.T, qv, s.u, s.v, title, s.source).cleaned()
+        return Sounding(s.z, s.p, s.T, qv, s.u, s.v, title, s.source, s.warnings.copy()).cleaned()
 
     def capped(self, cin: float, base_hpa: float = 100.0) -> "Sounding":
         """A cap: an elevated mixed layer based ``base_hpa`` above the surface, just warm enough
@@ -265,7 +284,7 @@ class Sounding:
             cap = thb + a * np.clip(dz / zi, 0.0, 1.0) + 0.001 * np.maximum(dz - zi, 0.0)
             T2 = np.where(dz > 0.0, np.maximum(th, cap), th) * (p / P0) ** KAPPA
             z = _hydrostatic_heights(p, T2, qv, s.z[0])
-            return Sounding(z, p, T2, qv, u, v, s.title, s.source)
+            return Sounding(z, p, T2, qv, u, v, s.title, s.source, s.warnings.copy())
 
         def cin_of(a: float) -> float:
             return _ml_parcel(*_fine(warmed(a))[:4])["cin"]
@@ -300,7 +319,7 @@ class Sounding:
             return s
         title = s.title + (" (dried to ice saturation aloft)" if (cold & (s.qv > 1.05 * qsi)).any() else "")
         qv = np.where(cold, np.minimum(s.qv, qsi), s.qv)
-        return Sounding(s.z, s.p, s.T, qv, s.u, s.v, title, s.source)
+        return Sounding(s.z, s.p, s.T, qv, s.u, s.v, title, s.source, s.warnings.copy())
 
     def with_low_level_jet(self, speed: float, height: float = 750.0, depth: float = 1500.0) -> "Sounding":
         """A low-level jet added to the wind: ``speed`` (m/s) along the wind's own direction at
@@ -329,7 +348,7 @@ class Sounding:
         u = u + speed * shape * uj / m
         v = v + speed * shape * vj / m
         title = f"{s.title} (low-level jet +{speed:g} m/s at {height:g} m)"
-        return Sounding(za + s.z[0], p, T, qv, u, v, title, s.source).cleaned()
+        return Sounding(za + s.z[0], p, T, qv, u, v, title, s.source, s.warnings.copy()).cleaned()
 
     def mid_moistened(self, rh_pct: float, bottom_hpa: float = 750.0, top_hpa: float = 450.0) -> "Sounding":
         """Moister mid levels: relative humidity raised to at least ``rh_pct`` between ``bottom_hpa``
@@ -342,7 +361,7 @@ class Sounding:
         w = np.clip((bottom_hpa - ph) / 50.0 + 1.0, 0.0, 1.0) * np.clip((ph - top_hpa) / 50.0 + 1.0, 0.0, 1.0)
         qv = s.qv + w * np.maximum(rh_pct / 100.0 * qv_sat(s.p, s.T) - s.qv, 0.0)
         title = f"{s.title} (RH ≥ {rh_pct:g} % at {bottom_hpa:g}-{top_hpa:g} hPa)"
-        return Sounding(s.z, s.p, s.T, qv, s.u, s.v, title, s.source).cleaned()
+        return Sounding(s.z, s.p, s.T, qv, s.u, s.v, title, s.source, s.warnings.copy()).cleaned()
 
     def with_winds_aloft(self, speed: float, base: float = 5000.0, full: float = 9000.0) -> "Sounding":
         """Stronger winds aloft: ``speed`` (m/s) added along the mean wind direction between ``base`` and
@@ -362,11 +381,11 @@ class Sounding:
                          np.where(agl <= top, 1.0, np.where(agl < top + 4000.0, np.cos(0.5 * np.pi * (agl - top) / 4000.0), 0.0))))
         title = f"{s.title} (winds aloft +{speed:g} m/s above {base / 1000:g} km)"
         return Sounding(s.z, s.p, s.T, s.qv, s.u + speed * shape * um / m, s.v + speed * shape * vm / m,
-                        title, s.source)
+                        title, s.source, s.warnings.copy())
 
     def with_wind_scale(self, factor: float) -> "Sounding":
         return Sounding(self.z, self.p, self.T, self.qv, self.u * factor, self.v * factor,
-                        f"{self.title} (winds ×{factor:g})", self.source)
+                        f"{self.title} (winds ×{factor:g})", self.source, self.warnings.copy())
 
     def to_sharppy(self) -> str:
         wdir, wspd = uv_to_dirspd(self.u, self.v)
@@ -417,19 +436,58 @@ def _hydrostatic_heights(p, T, qv, z0):
     return z
 
 
+def _fill_winds(z, u, v, notes):
+    ok = np.isfinite(u) & np.isfinite(v)
+    if ok.all():
+        return u, v
+    if not ok.any():
+        notes.append("All winds are missing. Using calm winds at the surface and aloft.")
+        return np.zeros_like(u), np.zeros_like(v)
+    if not ok[np.argmin(z)]:
+        notes.append("Surface wind was missing. Using the wind from the nearest level above.")
+    return np.interp(z, z[ok], u[ok]), np.interp(z, z[ok], v[ok])
+
+
+def _pressure_sounding(a, title, source):
+    """Pressure, height, T, Td, direction and knots, surface first."""
+    a = a[np.isfinite(a[:, 0]) & (a[:, 0] > 0) & np.isfinite(a[:, 2]) & (a[:, 2] > -200)]
+    known = np.isfinite(a[:, 1]) & (a[:, 1] > -999)
+    if not known.any():
+        raise ValueError("no sounding level has a usable height")
+    # Keep the unanchored surface layers. Skip gaps aloft as before.
+    anchor = int(np.argmax(known))
+    known[:anchor] = True
+    a = a[known]
+    z = a[:, 1]
+    p = a[:, 0] * 100.0
+    T = a[:, 2] + 273.15
+    td = np.where(a[:, 3] > -200, a[:, 3], a[:, 2] - 30.0) + 273.15
+    qv = EPS * es_water(td) / (p - es_water(td))
+    notes = []
+    if anchor:
+        down = slice(anchor, None, -1)
+        z[down] = _hydrostatic_heights(p[down], T[down], qv[down], z[anchor])
+        notes.append(f"Surface height was missing. Estimated {z[0]:.0f} m from pressure and temperature "
+                     "using the next known height.")
+    wd = np.where(a[:, 4] > -999, a[:, 4], np.nan)
+    ws = np.where(a[:, 5] > -999, a[:, 5], np.nan) * KT
+    u, v = _fill_winds(z, *dirspd_to_uv(wd, ws), notes)
+    return Sounding(z, p, T, qv, u, v, title, source, notes).cleaned()
+
+
 def parse_sharppy(text: str, title: str | None = None) -> Sounding:
     """SHARPpy / SPC %RAW% text: pres, hght, temp, dwpt, wdir, wspd(kt)."""
     m = re.search(r"%RAW%(.*?)(%END%|$)", text, re.S)
     body = m.group(1) if m else text
     rows = []
     for line in body.splitlines():
-        parts = [s.strip() for s in line.replace("\t", ",").split(",")]
+        parts = [s.strip() for s in line.lstrip().split("," if "," in line else "\t")]
         if len(parts) < 6:
             parts = line.split()
         if len(parts) < 6:
             continue
         try:
-            vals = [float(x) for x in parts[:6]]
+            vals = [float(x) if x.lower() not in ("", "none", "null") else np.nan for x in parts[:6]]
         except ValueError:
             continue
         rows.append(vals)
@@ -437,24 +495,10 @@ def parse_sharppy(text: str, title: str | None = None) -> Sounding:
         raise ValueError("no %RAW% rows (pres, hght, temp, dwpt, wdir, wspd) found")
     a = np.array(rows, dtype=np.float64)
     a = a[np.argsort(-a[:, 0])]
-    good = (a[:, 0] > 0) & (a[:, 2] > -200) & (a[:, 1] > -1000)
-    a = a[good]
-    p = a[:, 0] * 100.0
-    T = a[:, 2] + 273.15
-    td = np.where(a[:, 3] > -200, a[:, 3], a[:, 2] - 30.0) + 273.15
-    qv = EPS * es_water(td) / (p - es_water(td))
-    wd = np.where(a[:, 4] > -1000, a[:, 4], np.nan)
-    ws = np.where(a[:, 5] > -1000, a[:, 5], np.nan) * KT
-    u, v = dirspd_to_uv(wd, ws)
-    okw = np.isfinite(u)
-    if not okw.all():
-        u = np.interp(a[:, 1], a[okw, 1], u[okw])
-        v = np.interp(a[:, 1], a[okw, 1], v[okw])
-    z = a[:, 1]
     if title is None:
         tm = re.search(r"%TITLE%\s*\n\s*(.+)", text)
         title = tm.group(1).strip() if tm else "SHARPpy sounding"
-    return Sounding(z, p, T, qv, u, v, title, "sharppy").cleaned()
+    return _pressure_sounding(a, title, "sharppy")
 
 
 def parse_input_sounding(text: str, title: str = "input_sounding") -> Sounding:
@@ -464,6 +508,10 @@ def parse_input_sounding(text: str, title: str = "input_sounding") -> Sounding:
     psfc, thsfc, qsfc = (float(x) for x in lines[0][:3])
     rows = [[float(x) for x in ln[:5]] for ln in lines[1:] if len(ln) >= 5]
     a = np.array(rows, dtype=np.float64)
+    a = a[np.isfinite(a[:, 0]) & (a[:, 0] > -999)]
+    if not len(a):
+        raise ValueError("no input_sounding levels with usable heights")
+    a[:, 3:5][a[:, 3:5] <= -999] = np.nan
     z = np.concatenate([[0.0], a[:, 0]])
     th = np.concatenate([[thsfc], a[:, 1]])
     qv = np.concatenate([[qsfc], a[:, 2]]) / 1000.0
@@ -473,6 +521,8 @@ def parse_input_sounding(text: str, title: str = "input_sounding") -> Sounding:
     z, th, qv, u, v = z[order], th[order], qv[order], u[order], v[order]
     z, idx = np.unique(z, return_index=True)
     th, qv, u, v = th[idx], qv[idx], u[idx], v[idx]
+    notes = []
+    u, v = _fill_winds(z, u, v, notes)
     # hydrostatic Exner integration with theta_v
     thv = th * (1.0 + qv / EPS) / (1.0 + qv)
     pi = np.empty_like(z)
@@ -481,7 +531,7 @@ def parse_input_sounding(text: str, title: str = "input_sounding") -> Sounding:
         pi[k] = pi[k - 1] - G * (z[k] - z[k - 1]) / (CP * 0.5 * (thv[k] + thv[k - 1]))
     p = P0 * pi ** (1.0 / KAPPA)
     T = th * pi
-    return Sounding(z, p, T, qv, u, v, title, "input_sounding").cleaned()
+    return Sounding(z, p, T, qv, u, v, title, "input_sounding", notes).cleaned()
 
 
 def parse_wyoming(text: str, title: str = "Wyoming sounding") -> Sounding:
@@ -508,22 +558,9 @@ def parse_wyoming(text: str, title: str = "Wyoming sounding") -> Sounding:
         rows.append(vals)
     a = np.array(rows, dtype=np.float64)
     ci = {c: i for i, c in enumerate(cols)}
-    good = np.isfinite(a[:, ci["PRES"]]) & np.isfinite(a[:, ci["HGHT"]]) & np.isfinite(a[:, ci["TEMP"]])
-    a = a[good]
-    p = a[:, ci["PRES"]] * 100.0
-    T = a[:, ci["TEMP"]] + 273.15
-    td = a[:, ci["DWPT"]]
-    td = np.where(np.isfinite(td), td, a[:, ci["TEMP"]] - 30.0) + 273.15
-    qv = EPS * es_water(td) / (p - es_water(td))
-    d = a[:, ci.get("DRCT", 0)]
-    s = a[:, ci.get("SKNT", 0)] * KT
-    u, v = dirspd_to_uv(d, s)
-    z = a[:, ci["HGHT"]]
-    okw = np.isfinite(u)
-    if okw.sum() >= 2 and not okw.all():
-        u = np.interp(z, z[okw], u[okw])
-        v = np.interp(z, z[okw], v[okw])
-    return Sounding(z, p, T, qv, np.nan_to_num(u), np.nan_to_num(v), title, "wyoming").cleaned()
+    columns = [a[:, ci[c]] if c in ci else np.full(len(a), np.nan)
+               for c in ("PRES", "HGHT", "TEMP", "DWPT", "DRCT", "SKNT")]
+    return _pressure_sounding(np.column_stack(columns), title, "wyoming")
 
 
 # column lists of a JSON sounding (e.g. {"level": [...], "hght": [...], ...}) and their other names

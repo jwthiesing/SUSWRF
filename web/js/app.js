@@ -856,8 +856,9 @@ async function loadSounding(spec, onError) {
       if (hit) spec.file = hit.path;
     }
     Object.assign(spec, soundingMods());
-    const d = await getJSON('/api/sounding/load', { spec, south: southern() });
-    S.snd = d;
+    const { lat0, lon0 } = S.setup.map;
+    const d = await getJSON('/api/sounding/load', { spec, south: southern(), lat0, lon0 });
+    S.snd = { ...d, lat0, lon0 };
     S.setup.sounding = spec;
     showSounding();
     const from = spec.file || spec.text;
@@ -933,9 +934,20 @@ function diagHTML(g, ref) {
   }).join('');
 }
 
+function showSurfaceWarnings(panel, warnings = []) {
+  panel.replaceChildren();
+  for (const text of warnings) {
+    const note = document.createElement('div');
+    note.className = 'note';
+    note.textContent = text;
+    panel.appendChild(note);
+  }
+}
+
 function showSounding() {
   const d = S.snd;
   if (!d) return;
+  showSurfaceWarnings($('sndWarnings'), d.warnings);
   $('sndTitle').textContent = d.sounding.title;
   SkewT.drawSkewT($('skewt'), d.sounding);
   SkewT.drawHodo($('hodo'), d.sounding, d.diag);
@@ -2348,7 +2360,9 @@ async function recenterSetup() {
     map.setRaster(null); map.setPPI(null); S.rasterInfo = null; S.ppiInfo = null;
     $('rpTime').textContent = ''; $('rpSlider').max = 0;
   } else if (r) S.detached = false;             // back at the run's own place: its frames again
-  if (S.snd && S.snd.south !== southern()) await loadSounding(S.setup.sounding);      // across the equator: its numbers again
+  // Ground height and hemisphere at the new centre.
+  if (S.snd && (S.snd.lat0 !== S.setup.map.lat0 || S.snd.lon0 !== S.setup.map.lon0))
+    await loadSounding(S.setup.sounding);
   S.centered = false; S.mapKey = ''; await reloadMap();
   showFrame();                                  // the sea temperature map: again for the new place
 }

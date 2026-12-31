@@ -1,13 +1,17 @@
 """The ground under the storms: GMTED2010 at 30 arc-seconds over the lower 48 (data/terrain), or an idealized ridge
 or hill for experiments, as model ground height.
 
-The model's z = 0 is the run sounding's ground (its station elevation, or ``zero_m``): the atmosphere is the
-sounding's everywhere at the same height above sea level, so a column over a 1000 m plateau starts 1000 m up the
-sounding -- the moist boundary layer of a low-level station is under the plateau's ground.  Ground lower than the
-model's zero is held at zero (the sounding says nothing below its ground).
+The model's z = 0 is the run sounding's ground (its station elevation, or ``zero_m``).  High up the atmosphere is the
+sounding's everywhere at the same height above sea level.  Over real terrain its lowest layer lies on the ground
+instead (Environment.follow): a column over a 1000 m plateau starts with the sounding's own surface air, not with the
+air 1000 m up it, which made every high station too cold and as windy as the low-level jet.  What it lies on is the
+broad ground (``broad``: smoothed over BROAD_KM), so a peak still stands in the air above it.  An idealized ridge or
+hill stands in the sounding as it is.  Ground lower than the model's zero is held at zero (the sounding says nothing
+below its ground).
 
 settings "terrain": {"on": true, "kind": "real" | "ridge" | "hill", "zero_m": (default: the sounding's elevation),
                      "scale": 1.0 (x the real heights),
+                     "follow": (default: real terrain only) the sounding's lowest layer lies on the broad ground,
                      ridge / hill: "x_km", "y_km" (centre, ground coordinates), "height_m", "half_width_km",
                      "length_km" (ridge: its length, 0 = endless), "angle_deg" (ridge: the direction its crest runs,
                      degrees from north)}
@@ -25,6 +29,9 @@ from . import PROJECT
 
 PATH = PROJECT / "data" / "terrain" / "gmted2010_us_30s.npz.xz"
 _DEM = None
+BROAD_KM = 25.0            # the Gaussian width of the ground the sounding's lowest layer lies on
+BROAD_BLOCK = 8            # ... worked out on blocks of this many cells of the data (~7 km)
+_BROAD = None
 
 
 def _dem():
@@ -35,9 +42,27 @@ def _dem():
     return _DEM
 
 
-def dem_height(lat, lon) -> np.ndarray:
-    """GMTED2010 ground height (m MSL) at (lat, lon), bilinear; 0 outside the data."""
-    h, lat0, lon0, d = _dem()
+def _dem_broad():
+    """The data smoothed over BROAD_KM, on blocks of BROAD_BLOCK cells, as _dem gives it."""
+    global _BROAD
+    if _BROAD is None:
+        from scipy.ndimage import gaussian_filter1d
+        h, lat0, lon0, d = _dem()
+        b = BROAD_BLOCK
+        ny, nx = h.shape[0] // b, h.shape[1] // b
+        a = h[:ny * b, :nx * b].reshape(ny, b, nx, b).mean(axis=(1, 3), dtype=np.float64)
+        km = 111.2 * d * b
+        a = gaussian_filter1d(a, BROAD_KM / km, axis=0, mode="nearest")
+        a = gaussian_filter1d(a, BROAD_KM / (km * math.cos(math.radians(lat0 + 0.5 * d * h.shape[0]))), axis=1,
+                              mode="nearest")
+        mid = 0.5 * (b - 1) * d
+        _BROAD = (a.astype(np.float32), lat0 + mid, lon0 + mid, d * b)
+    return _BROAD
+
+
+def dem_height(lat, lon, broad: bool = False) -> np.ndarray:
+    """GMTED2010 ground height (m MSL) at (lat, lon), bilinear; 0 outside the data.  ``broad``: smoothed (_dem_broad)."""
+    h, lat0, lon0, d = _dem_broad() if broad else _dem()
     lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
     gy, gx = (lat - lat0) / d, (lon - lon0) / d
     ny, nx = h.shape
@@ -58,6 +83,7 @@ class Terrain:
         self.zero = float(spec["zero_m"]) if spec.get("zero_m") is not None else float(zero_m)
         self.scale = float(spec.get("scale", 1.0))
         self.top = 0.6 * float(ztop)            # gpuwm needs ground below the model top; keep a deep column
+        self.follow = bool(spec.get("follow", self.kind == "real"))
 
     def msl(self, X, Y) -> np.ndarray:
         """Ground height (m MSL) at ground points (X, Y) (m)."""
@@ -87,10 +113,22 @@ class Terrain:
         """Model ground height (m above the model's zero, >= 0) at ground points (X, Y)."""
         return np.clip(self.msl(X, Y) - self.zero, 0.0, self.top)
 
+    def broad(self, X, Y) -> np.ndarray:
+        """Height (m above the model's zero) the sounding's lowest layer lies at: the smoothed ground, or the ground
+        itself where that is lower (a valley's floor has surface air too).  0 where the sounding does not follow."""
+        h = self.height(X, Y)
+        if not self.follow:
+            return np.zeros_like(h)
+        if self.kind != "real":
+            return h
+        lat, lon = self.latlon(np.asarray(X, np.float64), np.asarray(Y, np.float64))
+        return np.clip(self.scale * (dem_height(lat, lon, broad=True) - self.zero), 0.0, h)
+
     def describe(self) -> str:
         if self.kind == "real":
             return (f"real terrain (GMTED2010, 30 arc-seconds{'' if self.scale == 1 else f' x {self.scale:g}'}) "
-                    f"on the sounding's ground at {self.zero:.0f} m")
+                    f"on the sounding's ground at {self.zero:.0f} m"
+                    f"{'; its lowest layer follows the ground' if self.follow else ''}")
         s = self.spec
         return (f"idealized {self.kind}: {float(s.get('height_m', 800)):.0f} m high, half width "
                 f"{float(s.get('half_width_km', 10)):.0f} km at ({float(s.get('x_km', 0)):.0f}, "

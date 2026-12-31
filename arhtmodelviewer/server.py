@@ -288,9 +288,25 @@ def _synoptic_bank_warmup() -> None:
     _SYN["bank"] = None
 
 
-def _sounding_payload(s: snd.Sounding, south: bool = False) -> dict:
-    """``south``: for a map centre in the southern hemisphere, as the run reads it (sounding.diagnostics)."""
-    out = {"sounding": s.to_json(), "diag": snd.diagnostics(s, south=south), "sharppy": s.to_sharppy(), "south": south}
+def _sounding_ground(request):
+    from . import terrain
+    centre = request.get("map") or (request.get("settings") or {}).get("map") or request
+    sim = APP.sim
+    if "lat0" not in centre or "lon0" not in centre:
+        centre = (sim.settings.get("map") or {}) if sim is not None else {}
+    if "lat0" not in centre or "lon0" not in centre:
+        return None
+    try:
+        return float(terrain.dem_height(float(centre["lat0"]), float(centre["lon0"]))) or None
+    except (OSError, TypeError, ValueError, IndexError):
+        return None
+
+
+def _sounding_payload(s: snd.Sounding, south: bool = False, centre: dict | None = None, made: bool = False) -> dict:
+    """``south``: for a map centre in the southern hemisphere, as the run reads it (sounding.diagnostics).
+    ``made``: a made-up or simulated sounding, whose ground is 0 m on purpose: no word about it."""
+    out = {"warnings": [] if made else s.surface_warnings(_sounding_ground(centre or {})), "sounding": s.to_json(),
+            "diag": snd.diagnostics(s, south=south), "sharppy": s.to_sharppy(), "south": south}
     try:
         out["parcel"] = snd.parcel_trace(s)          # the sounding editor's skew-T draws it
     except Exception:                                # a sounding too short to lift a parcel through
@@ -708,7 +724,7 @@ class Handler(BaseHTTPRequestHandler):
                 p = Path(q.get("path", ""))
                 if not LIBRARY.allowed(p) or not p.is_file():
                     return self._error(404, "sounding not found")
-                return self._json(_sounding_payload(snd.parse_file(p)))
+                return self._json(_sounding_payload(snd.parse_file(p), centre=q))
             if path == "/api/map":
                 proj = geo.Lambert(float(q.get("lat0", 35.0)), float(q.get("lon0", -97.0)))
                 stamp = geo.BASEMAP.stat().st_mtime_ns if geo.BASEMAP.is_file() else 0
@@ -1866,7 +1882,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/perf/"):
                 return self._perf_post(path[len("/api/perf/"):], body)
             if path == "/api/sounding/load":
-                from .sim import load_sounding
+                from .sim import load_sounding, made_sounding
                 spec = body.get("spec", {})
                 if spec.get("file"):
                     p = Path(spec["file"])
@@ -1874,7 +1890,8 @@ class Handler(BaseHTTPRequestHandler):
                         p = PROJECT / p
                     if not LIBRARY.allowed(p) or not p.is_file():
                         return self._error(404, "sounding not found")
-                out = _sounding_payload(load_sounding(spec), south=bool(body.get("south")))
+                out = _sounding_payload(load_sounding(spec), south=bool(body.get("south")), centre=body,
+                                       made=made_sounding(spec))
                 text = p.read_text(errors="replace") if spec.get("file") else spec.get("text")
                 if text and (why := snd.misread(text)):
                     out["warning"] = why
@@ -1890,12 +1907,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._error(400, str(exc))
             if path == "/api/sounding/parse":
                 s = snd.parse_any(body.get("text", ""), body.get("title"))
-                return self._json(_sounding_payload(s))
+                return self._json(_sounding_payload(s, centre=body))
             if path == "/api/sounding/analytic":
                 s = snd.weisman_klemp(theta_sfc=float(body.get("theta_sfc", 300)), qv0=float(body.get("qv0", 14)),
                                       shear_ms=float(body.get("shear", 35)),
                                       hodograph=body.get("hodograph", "quarter"))
-                return self._json(_sounding_payload(s))
+                return self._json(_sounding_payload(s, made=True))
             if path == "/api/airmass":
                 return self._airmass(body)
             if path == "/api/synoptic":
@@ -1904,7 +1921,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/synoptic/sounding":
                 w, t, extra = _synoptic_world(body)
                 s = w.sounding(float(body["x"]) * 1000.0, float(body["y"]) * 1000.0, t)
-                return self._json(dict(_sounding_payload(s.ice_capped(), south=w.proj.lat0 < 0.0), **extra))
+                return self._json(dict(_sounding_payload(s.ice_capped(), south=w.proj.lat0 < 0.0, made=True), **extra))
             if path == "/api/hurricane/sst":
                 return self._sst_preview(body)
             if path == "/api/share":

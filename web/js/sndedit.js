@@ -39,16 +39,18 @@ const SndEdit = (() => {
     let base, first;
     try {
       // the profile itself, without the Setup panel's changes: they apply on top of it
-      base = await getJSON('/api/sounding/load', { spec: { ...baseSpec(S.setup.sounding), ice_cap: false } });
+      base = await getJSON('/api/sounding/load', { spec: { ...baseSpec(S.setup.sounding), ice_cap: false }, map: S.setup.map });
       L = base.sounding.p.map((p, i) => ({ p, z: base.sounding.z[i], T: base.sounding.T[i], Td: base.sounding.Td[i],
                                            u: base.sounding.u[i], v: base.sounding.v[i] }));
       title = origTitle = base.sounding.title;
       bake = false;
       // the parameters as they start: changes are shown against these (the editor's own text of the
       // profile, so rounding does not show up as a change)
-      first = await getJSON('/api/sounding/load', { spec: previewSpec(), south: southern() });
+      first = await getJSON('/api/sounding/load', { spec: previewSpec(), south: southern(), map: S.setup.map });
     } catch (e) { notify('Sounding: ' + e.message); return; }
     orig = clone(L);
+    // The editor's rounded text already includes any estimated height or borrowed wind.
+    first.warnings = base.warnings;
     preview = first; refDiag = first.diag;
     undo = []; redo = []; sel = -1; hover = null; drag = null; dirty = false;
     el('seTitle').value = title;
@@ -213,7 +215,7 @@ const SndEdit = (() => {
   async function previewNow() {
     const my = ++seq;
     try {
-      const d = await getJSON('/api/sounding/load', { spec: previewSpec(), south: southern() });
+      const d = await getJSON('/api/sounding/load', { spec: previewSpec(), south: southern(), map: S.setup.map });
       if (my !== seq || !isOpen) return;
       preview = d;
       el('seError').textContent = '';
@@ -493,7 +495,11 @@ const SndEdit = (() => {
     if (!bake && Object.keys(setupChanges()).length) g.fillText('dashed: with the Setup changes', 5, H - 6);
   }
 
-  function showDiag() { if (preview) el('seDiag').innerHTML = diagHTML(preview.diag, refDiag); }
+  function showDiag() {
+    if (!preview) return;
+    showSurfaceWarnings(el('seWarnings'), preview.warnings);
+    el('seDiag').innerHTML = diagHTML(preview.diag, refDiag);
+  }
 
   // ---------------------------------------------------------------- dragging points
   const at = (e, cv) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };

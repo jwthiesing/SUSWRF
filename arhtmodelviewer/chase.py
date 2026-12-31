@@ -558,10 +558,11 @@ def air(sim, pts, grid: bool = False, span: float | None = None, half: int | Non
     z0 = float(env.physics.z0)
     sts = []
     for k, (x, y) in enumerate(pts[:AIR_MAX]):
-        hg = 0.0
+        hg = hb = 0.0
         if getattr(env, "terrain", None) is not None:
             try:
                 hg = float(np.asarray(env.terrain.height(np.array([x]), np.array([y])), float).ravel()[0])
+                hb = float(env.broad_ground(np.array([x]), np.array([y])).ravel()[0])
             except Exception:
                 pass
         zz = z0
@@ -570,7 +571,7 @@ def air(sim, pts, grid: bool = False, span: float | None = None, half: int | Non
                 zz = float(np.asarray(env.roughness(np.array([x]), np.array([y])), float).ravel()[0])
             except Exception:
                 pass
-        sts.append(_Station(k, f"car{k}", float(x), float(y), max(zz, 1e-4), hg))
+        sts.append(_Station(k, f"car{k}", float(x), float(y), max(zz, 1e-4), hg, hb))
     if not sts:
         return []
     where = net._where(sts)

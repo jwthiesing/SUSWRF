@@ -1,3 +1,24 @@
+# 3.5.4.10 | Soundings that follow the ground
+
+### Runs
+
+- With real terrain on, the lowest part of the sounding now follows the ground. High ground used to start with the colder, windier air from higher up in the sounding, so stations there read too cold and too windy.
+- In a 2-hour test over West Texas, the average wind near the ground started at about 12 kt. It used to start at 26 kt. The air started 2 °C warmer.
+- A sounding with no surface height keeps its surface level. The height is worked out from the pressure and temperature of the levels above. The surface level used to be dropped.
+
+### Main page
+
+- The sounding panel and the sounding editor warn you when the surface height is missing, is 0 m, is more than 100 m off the ground at the map centre, or doesn't fit the surface pressure. The run's notes have the same warnings.
+- The warnings update when you move the map centre.
+
+### Known limits
+
+- Moisture stays at its height above sea level, so high ground is drier than the sounding's surface.
+- Ground lower than the sounding site still uses the site's height.
+- One sounding can't match every station. In the 3 May 1999 setup, Amarillo now starts at 24.0 °C and 11 kt; it really had 21.7 °C and 17 kt.
+- The bundled OUN and ARHT soundings show the pressure warning. Their surface pressure is high for their height.
+- This was tested without a storm. A full storm over real terrain hasn't been run with it yet.
+
 # 3.5.4.9 | Clean skylines, better photos and riding with friends
 
 ### Runs

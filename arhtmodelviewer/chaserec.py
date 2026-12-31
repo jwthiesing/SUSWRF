@@ -312,13 +312,15 @@ class Recorder:
             gx = bx[0] + np.arange(ENV_N) * d
             gy = bx[1] + np.arange(ENV_N) * d
             X, Y = np.meshgrid(gx, gy)
-            hg = np.zeros(X.shape)
+            hg, hb = np.zeros(X.shape), np.zeros(X.shape)
             if getattr(sim.env, "terrain", None) is not None:
                 try:
                     hg = np.asarray(sim.env.terrain.height(X.ravel(), Y.ravel()), float).reshape(X.shape)
+                    hb = sim.env.broad_ground(X, Y)
                 except Exception:
                     pass
-            sts = [SimpleNamespace(x=float(x), y=float(y), hg=float(h)) for x, y, h in zip(X.ravel(), Y.ravel(), hg.ravel())]
+            sts = [SimpleNamespace(x=float(x), y=float(y), hg=float(h), hb=float(b))
+                   for x, y, h, b in zip(X.ravel(), Y.ravel(), hg.ravel(), hb.ravel())]
             u, v, th, qv, pp, tke = sim.metars._environment(sts)
             snap["env"] = np.stack([np.asarray(a, np.float32).reshape(X.shape) for a in (u, v, th, qv, pp, tke, hg)])
             snap["env_geo"] = np.array([gx[0], gy[0], d, float(np.asarray(_np(sim.env.z_h)).ravel()[0]),

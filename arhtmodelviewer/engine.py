@@ -1359,6 +1359,8 @@ class Engine:
             self.ls.reset_balance()
         for p in self.patches:
             p.renew_boundaries(self.t)
+            if env.terrain is not None:
+                p.am_maps, p.am_time = None, -math.inf       # its rim and keep targets are the environment's too
         k = int(np.argmax(np.abs(d["thp"][:20])))
         if not hasattr(self, "_follow_noted"):
             self._follow_noted = True

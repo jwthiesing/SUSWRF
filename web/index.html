@@ -242,6 +242,7 @@
       <div id="pocketList" class="list"></div>
       </div>
       <div id="sndTitle" class="title"></div>
+      <div id="sndWarnings" aria-live="polite"></div>
       <div class="row buttons snd-actions"><button id="sndEdit" title="Open the sounding in an editor: every level in a table, points to drag on a large skew-T and hodograph, the parameters recomputed as you go (or double-click the skew-T)">Edit level by level…</button>
         <button id="sndSkewtLab" class="accent" title="Open the sounding in Skew-T Lab: drag temperature, dewpoint and wind points with a brush, change the resolution, smooth, and see the full SHARPpy-style parameter set; then use it here">Open in Skew-T Lab</button></div>
       <div class="plots"><canvas id="skewt" width="250" height="250" title="Double-click to edit the sounding"></canvas><canvas id="hodo" width="150" height="150"></canvas></div>
@@ -352,7 +353,7 @@
           <option value="0">Off</option><option value="2">2:1</option><option value="3">3:1</option><option value="4">4:1</option></select></label>
         <label title="Each inner nest's side.">Inner size (km) <input id="refineInnerKm" type="number" min="2" max="200" step="any" value="16"></label>
       </div>
-      <div class="row"><label title="Hills and valleys under the storms. Real: the ground of the place on the map (GMTED2010, ~1 km), measured from the sounding's own ground. The atmosphere is the sounding's at every height above sea level, so high ground starts higher up the sounding (drier, cooler) and the wind flows over and around it. Ridge / hill: one idealized ridge or hill for experiments. The grid then stays fixed to the ground and steps along with the storms. Not yet with nests, hurricane or synoptic runs, and the radar beam does not see the hills yet.">Terrain <select id="terrainKind">
+      <div class="row"><label title="Hills and valleys under the storms. Real: the ground of the place on the map (GMTED2010, ~1 km), measured from the sounding's own ground. Over real ground the sounding's lowest layer lies on the broad lie of the land: high plains have its surface temperature and wind, while a peak stands in the air above. Moisture and the air higher up stay at their height above sea level, so high ground is drier. Ridge / hill: one idealized ridge or hill for experiments. The grid then stays fixed to the ground and steps along with the storms. Not yet with nests, hurricane or synoptic runs, and the radar beam does not see the hills yet.">Terrain <select id="terrainKind">
         <option value="">Flat (off)</option><option value="real">Real (GMTED2010)</option>
         <option value="ridge">Idealized ridge</option><option value="hill">Idealized hill</option></select></label></div>
       <div id="terrainRealRow" class="row hidden"><label title="Multiplies the real heights above the sounding's ground (1 = as they are).">Height scale <input id="terrainScale" type="number" min="0" max="5" step="0.25" value="1"></label></div>
@@ -1046,6 +1047,7 @@
                 <option value="mean">about the 0–6 km mean wind</option>
               </select>
             </div>
+            <div id="seWarnings" aria-live="polite"></div>
             <div id="seDiag" class="diag"></div>
           </div>
         </div>

@@ -448,6 +448,11 @@ def gpu_held() -> int:
         return 0
 
 
+def made_sounding(spec: dict) -> bool:
+    """A sounding made up here (analytic, tropical, winter or fire weather): its ground is 0 m on purpose."""
+    return any(spec.get(k) for k in ("analytic", "tropical", "wild"))
+
+
 def load_sounding(spec: dict) -> snd.Sounding:
     if spec.get("analytic"):
         a = spec["analytic"]
@@ -744,6 +749,15 @@ class Simulation:
         self.south = self.proj.lat0 < 0.0
         self.diag = snd.diagnostics(self.sounding, south=self.south)
 
+    def _surface_warnings(self) -> list:
+        """What does not fit about the sounding's surface height (Sounding.surface_warnings), against the ground at the
+        map centre."""
+        if self._syn_cfg().get("on") or made_sounding(self.settings.get("sounding") or {}):
+            return []
+        from .terrain import dem_height
+        ground = float(dem_height(self.proj.lat0, self.proj.lon0))
+        return [f"the sounding: {w}" for w in self.sounding.surface_warnings(ground or None)]
+
     @staticmethod
     def _double_heating(s: dict) -> bool:
         """The sounding's "Surface heating" would heat the ground twice: a physics suite with a land surface heats
@@ -912,6 +926,7 @@ class Simulation:
             from .terrain import Terrain
             self.env.terrain = Terrain(tr, self.env.latlon, zero_m=self.sounding.zsfc, ztop=grid.ztop)
             self.notes.append(self.env.terrain.describe())
+        self.notes += self._surface_warnings()
         self.env.towns = self._towns()          # what a tornado can hit (radar debris signature)
         from .landcover import load as load_landcover
         self.env.landcover = load_landcover()   # and what grows or stands there (forest, town, crops)

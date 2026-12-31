@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .sounding import CP, G, KAPPA, P0, Sounding
+from .sounding import CP, G, KAPPA, P0, Sounding, qv_sat
 
 OMEGA = 7.292e-5
 
@@ -280,6 +280,8 @@ class Environment:
         pi = np.concatenate(([pi_s], pi_s - np.cumsum(G * np.diff(zf) / (CP * theta_f(zmid)))))
         p_of_z = P0 * pi ** (1.0 / KAPPA)
         p_top = p_of_z[-1]
+        self._z_fine, self._p_fine = zf, p_of_z              # the sounding's pressure (Pa) at heights (m), dry
+        self._follow_table = None                            # (follow)
         eta = (np.interp(zw, zf, p_of_z) - p_top) / (p_surf - p_top)
         eta[0], eta[-1] = 1.0, 0.0
         self.coord = make_vertical_coord(grid.nz, eta_levels=eta)
@@ -568,7 +570,7 @@ class Environment:
             self._php_top_env = float(self._column_php(th0, q0, np.zeros(1), np)[-1, 0])
         target = self._php_top_env
         if base is not None:
-            target = target + float(np.asarray(self.base.phb)[-1]) - xp.asarray(np.asarray(base.phb[-1], np.float64))
+            target = target + float(np.asarray(self.base.phb)[-1]) - xp.asarray(np.asarray(base.lid, np.float64))
         mup = xp.zeros(thp.shape[1:], dtype=xp.float64)
         r0 = self._column_php(th, qv, mup, xp, base)[-1] - target
         d = 100.0
@@ -582,11 +584,85 @@ class Environment:
 
     # ----------------------------------------------------------- terrain
     def patch_base(self, X, Y):
-        """gpuwm terrain base state of columns at ground points (X, Y) (2-D)."""
+        """gpuwm terrain base state of columns at ground points (X, Y) (2-D).  Where the sounding's lowest layer lies
+        on the ground (follow), its theta is in the base state, at the pressure the sounding has at each height:
+        theta' stays the storms' own (cold pools, tornado and activity tests), and the environment stays at rest
+        in balance, as the uniform one does."""
+        from gpuwm.core import constants as c
         from gpuwm.core.grid import make_base_state
         h = self.terrain.height(X, Y)
-        return make_base_state(self.coord, self.theta_f, p_surf=float(self.sounding.psfc), ztop=self.grid.ztop,
+        base = make_base_state(self.coord, self.theta_f, p_surf=float(self.sounding.psfc), ztop=self.grid.ztop,
                                terrain_z=h)
+        broad = self.broad_ground(X, Y)
+        base.lid = base.phb[-1].copy()                       # what balance levels the columns' tops with
+        if np.any(broad > 0.0):
+            co = self.coord
+            z = np.interp(base.pb, self._p_fine[::-1], self._z_fine[::-1])
+            zs, dth, _ = self.follow(z, broad)
+            base.thb = self.theta_f(zs) + dth
+            base.alb = c.RD * base.thb * (base.pb / c.P0) ** c.RCP / base.pb
+            for k in range(self.grid.nz):
+                base.phb[k + 1] = base.phb[k] - co.dnw[k] * (co.c1h[k] * base.mub + co.c2h[k]) * base.alb[k]
+        return base
+
+    FOLLOW_DEPTH = 1500.0        # m above the broad ground where the air is the sounding's at its height again ...
+    FOLLOW_STRETCH = 2.5         # ... and at least this many times the ground's height, so the layer squeezed into it
+                                 # keeps lapse rates and shears within 1 + 1 / 2.5 of the sounding's
+    FOLLOW_DZ, FOLLOW_DH = 25.0, 50.0        # m: the steps of follow's table
+
+    def broad_ground(self, X, Y):
+        """Height (m above the model's zero) the sounding's lowest layer lies at (terrain.broad), 0 if nowhere."""
+        f = getattr(self.terrain, "broad", None)
+        return np.zeros(np.shape(X)) if f is None else np.asarray(f(X, Y), np.float64)
+
+    def follow_height(self, z, broad):
+        """The height in the sounding of the air at height z over broad ground ``broad`` (both m above the model's
+        zero): its surface at the ground, z itself from the layer's top up."""
+        a = np.maximum(np.asarray(z, np.float64) - broad, 0.0)
+        depth = np.maximum(self.FOLLOW_DEPTH, self.FOLLOW_STRETCH * np.asarray(broad, np.float64))
+        return a + broad * np.minimum(a / depth, 1.0)
+
+    def follow(self, z, broad):
+        """The sounding's lowest layer laid on the ground: (height in the sounding its wind and theta are from, K to
+        add to that theta, factor on the vapour at z itself) of the air at height z over broad ground ``broad``.  The
+        air has the sounding's temperature, not its theta (high plains are about as warm as low ones in the
+        afternoon), but no lapse rate steeper than the dry adiabat that the sounding does not have itself.  Its
+        vapour stays that of its height above sea level: a moist layer ends where the ground rises out of it (the
+        dryline), and laid on the high plains it gave them 6000-9000 J/kg.  Only air made cooler is dried, so as
+        not to be brought to saturation."""
+        broad = np.asarray(broad, np.float64)
+        zs = self.follow_height(z, broad)
+        if not np.any(broad > 0.0):
+            return zs, np.zeros_like(zs), np.ones_like(zs)
+        from scipy.ndimage import map_coordinates
+        top = float(np.max(broad))
+        if self._follow_table is None or self._follow_table[0] < top:
+            self._follow_table = self._make_follow_table(top)
+        _, dth, fq = self._follow_table
+        at = [np.broadcast_to(np.asarray(z, np.float64) / self.FOLLOW_DZ, zs.shape),
+              np.broadcast_to(broad / self.FOLLOW_DH, zs.shape)]
+        return zs, *(map_coordinates(a, at, order=1, mode="nearest") for a in (dth, fq))
+
+    def _make_follow_table(self, top: float):
+        """(greatest broad ground, theta to add, vapour factor), the two by height and broad ground."""
+        n = int(math.ceil(top / self.FOLLOW_DH)) + 1
+        H = np.arange(n + 1) * self.FOLLOW_DH
+        z = np.arange(0.0, self.grid.ztop + self.FOLLOW_DZ, self.FOLLOW_DZ)[:, None]
+        zs = self.follow_height(z, H[None])
+        pi = lambda h: (np.interp(h, self._z_fine, self._p_fine) / P0) ** KAPPA
+        least_above = lambda a: np.minimum.accumulate(a[::-1], axis=0)[::-1]
+        fine = np.arange(0.0, self.grid.ztop + 1.0)
+        th = self.theta_f(fine)
+        own = np.interp(zs, fine, th - least_above(th))      # K: how superadiabatic the sounding is itself
+        th0 = self.theta_f(zs)
+        out = least_above(th0 * pi(zs) / pi(z) - own) + own
+        p = P0 * pi(z) ** (1.0 / KAPPA)
+        q = np.maximum(self.qv_f(z), 1e-9)
+        rh = q / qv_sat(p, self.theta_f(z) * pi(z))
+        most = np.maximum(rh, 0.95) * qv_sat(p, out * pi(z))
+        out[:, 0], fq = th0[:, 0], np.minimum(most / q, 1.0)
+        fq[:, 0] = 1.0
+        return float(H[-2]), out - th0, fq
 
     def face_heights(self, X, Y):
         """Heights (nz, ...) of the half levels at ground points over the terrain, above the model's zero: the
@@ -601,14 +677,15 @@ class Environment:
 
     def terrain_columns(self, X, Y, t: float):
         """The environment (+ air masses at time t, + large-scale ascent) in columns at ground points over the
-        terrain (host, float64): (base, thp, qv, mup, php).  The atmosphere is the sounding's at each height; the
-        air masses' depths are above the column's own ground (their profiles on the sigma levels)."""
+        terrain (host, float64): (base, thp, qv, mup, php).  The atmosphere is the sounding's at each height, its
+        lowest layer on the ground (follow); the air masses' depths are above the column's own ground (their profiles on the sigma levels)."""
         from gpuwm.core.constants import G as G_
         base = self.patch_base(X, Y)
         phb = np.asarray(base.phb, np.float64)
         zh = 0.5 * (phb[:-1] + phb[1:]) / G_
+        _, _, fq = self.follow(zh, self.broad_ground(X, Y))
         qv0 = getattr(self, "qv_env_h", None)
-        qv = self._env_at(qv0, zh) if qv0 is not None else self.qv_f(zh)
+        qv = (self._env_at(qv0, zh) if qv0 is not None else self.qv_f(zh)) * fq
         thp = np.zeros_like(zh)
         if self.airmass:
             m = self.airmass.maps(X, Y, t)
@@ -628,7 +705,7 @@ class Environment:
 
     def terrain_wind(self, X, Y, t: float, which: str):
         """u or v (nz, ...) of the environment (+ air masses) at ground points (faces) over the terrain."""
-        z = self.face_heights(X, Y)
+        z = self.follow_height(self.face_heights(X, Y), self.broad_ground(X, Y))
         w = self._env_at(self.u_env if which == "u" else self.v_env, z)
         if self.airmass:
             w = w + self.airmass_wind(X, Y, t, which)
@@ -656,7 +733,9 @@ class Environment:
             out = {"thp": thp, "qv": qv, "u": self.u_env[:, None, None] + self.airmass_wind(X, Y, t, "u"),
                    "v": self.v_env[:, None, None] + self.airmass_wind(X, Y, t, "v")}
         maps = {k: cp.asarray(v, dtype=cp.float32) for k, v in out.items()}
-        maps.update(cy=cy, cx=cx, stride=float(s), keep=bool(self.airmass))
+        maps.update(cy=cy, cx=cx, stride=float(s),
+                    # the lowest layer on the ground is held too: carried up a slope, it would cool all run long
+                    keep=bool(self.airmass) or bool(getattr(self.terrain, "follow", False)))
         if self.airmass and not getattr(self.airmass, "synoptic", False):
             # the boundaries' keep as on flat ground: kept air masses, the backed winds ahead of them and
             # the frontal zones' hold (forcing.relax_target3d), not only the edge rim; and the sounding pockets'

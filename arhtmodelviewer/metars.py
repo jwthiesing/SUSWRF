@@ -12,7 +12,7 @@ sees no higher than 12,000 ft, the temperature, dewpoint, sea-level pressure and
 reduced from the model's ground (the sounding's elevation, where the whole run stands) to sea level.  Over
 terrain each station stands on the model's ground under it (Station.hg m above the model's zero): its lowest
 level, cloud bases and pressure reduction are from there, and outside the patches it reads the reference
-column at its own height.
+column where the environment has it over that ground (Environment.follow).
 
 The page draws them (/api/metars, /api/metar) and GR2Analyst / Supercell-Wx read /poll/metars.txt, whose
 wind barbs come from one icon sheet drawn here (/poll/metar-barbs.png).
@@ -118,11 +118,12 @@ def _tc(x: float) -> str:
 
 class _Station:
     __slots__ = ("i", "icao", "x", "y", "z0", "hg", "samples", "rain", "rain_total", "rain_t", "best", "hist", "now",
-                 "_north")
+                 "_north", "hb")
 
-    def __init__(self, i, icao, x, y, z0, hg=0.0):
+    def __init__(self, i, icao, x, y, z0, hg=0.0, hb=0.0):
         self.i, self.icao, self.x, self.y, self.z0 = i, icao, x, y, z0
         self.hg = hg               # the model's ground here, m above its zero (terrain runs; 0 when flat)
+        self.hb = hb               # the broad ground the sounding's lowest layer lies on here (Environment.follow)
         self._north = None         # true north's angle from the grid's here (MetarNet._north), once asked
         self.samples = deque()     # (t, u10, v10, gust m/s, gust direction) of the last hour
         self.rain = deque()        # (t, mm) of the last hour
@@ -223,15 +224,16 @@ class MetarNet:
             ocean = getattr(env, "ocean", None)
             if ocean is not None:
                 z0 = np.where(np.asarray(ocean.water(nx, ny), bool), SEA_Z0, z0)
-            hg = np.zeros(len(new))
+            hg, hb = np.zeros(len(new)), np.zeros(len(new))
             if getattr(env, "terrain", None) is not None:
                 try:
                     hg = np.asarray(env.terrain.height(nx, ny), float) * np.ones(len(new))
+                    hb = env.broad_ground(nx, ny)
                 except Exception:
                     pass
             for k, i in enumerate(new):
                 self.st[S["icao"][i]] = _Station(int(i), S["icao"][i], float(X[i]), float(Y[i]), max(float(z0[k]), 1e-4),
-                                                 float(hg[k]))
+                                                 float(hg[k]), float(hb[k]))
 
     # ------------------------------------------------------------ sampling
     def _environment(self, sts):
@@ -244,14 +246,16 @@ class MetarNet:
         n = len(sts)
         zh = np.asarray(env.z_h, float)
         prof = lambda a: cp.asnumpy(a[:len(zh)].mean(axis=(1, 2))).astype(float)
-        # at each station's lowest level: z_h[0] above its ground, the column's own heights over terrain
-        zs = np.array([s.hg for s in sts], float) + zh[0]
+        # at each station's lowest level, z_h[0] above its ground: the pressure of that height, the air the
+        # environment has there over terrain
+        z = np.array([s.hg for s in sts], float) + zh[0]
+        zs, dth, fq = env.follow(z, np.array([s.hb for s in sts], float))
         at = lambda a: np.interp(zs, zh, a)
         u = at(prof(0.5 * (ref.u[:, :, :-1] + ref.u[:, :, 1:]))) + mx
         v = at(prof(0.5 * (ref.v[:, :-1, :] + ref.v[:, 1:, :]))) + my
-        th = at(np.asarray(env.base.thb, float)[:len(zh)] + prof(ref.thp))
-        qv = at(prof(ref.qv))
-        p = np.exp(at(np.log(prof(ref.p))))
+        th = at(np.asarray(env.base.thb, float)[:len(zh)] + prof(ref.thp)) + dth
+        qv = np.interp(z, zh, prof(ref.qv)) * fq
+        p = np.exp(np.interp(z, zh, np.log(prof(ref.p))))
         tk = getattr(ref, "tke", None)
         tke = at(prof(tk)) if tk is not None and tk.shape[0] >= len(zh) else np.full(n, -1.0)
         if env.airmass is not None and n:
@@ -419,15 +423,19 @@ class MetarNet:
                 out[icao] = (layers, tops, near, vc, gr)
         return out
 
-    def _env_sky(self, hg: float = 0.0):
+    def _env_sky(self, hg: float = 0.0, hb: float = 0.0):
         """The sky outside the patches: a deck where the reference column is saturated, clear otherwise (heights
-        above a station on ground hg m above the model's zero)."""
+        above a station on ground hg m above the model's zero, broad ground hb: Environment.follow)."""
         import cupy as cp
         eng, env = self.sim.engine, self.sim.env
         ref = eng._ref
         th = np.asarray(env.base.thb, float) + cp.asnumpy(ref.thp.mean(axis=(1, 2)))
         pp = cp.asnumpy(ref.p.mean(axis=(1, 2)))
         qv = cp.asnumpy(ref.qv.mean(axis=(1, 2)))
+        if hb > 0.0:
+            zh = np.asarray(env.z_h, float)
+            zs, dth, fq = env.follow(zh, np.full(len(zh), hb))
+            th, qv = np.interp(zs, zh, th) + dth, qv * fq
         T = th * (pp / P0) ** KAPPA
         for k, z in enumerate(env.z_h):
             if z < hg:
@@ -469,9 +477,9 @@ class MetarNet:
             if s.icao in sky_in:
                 layers, tops, near, vc, gr = sky_in[s.icao]
             else:
-                key = round(s.hg, -1)
+                key = (round(s.hg, -1), round(s.hb, -1))
                 if key not in sky_env:
-                    sky_env[key] = self._env_sky(s.hg)
+                    sky_env[key] = self._env_sky(s.hg, s.hb)
                 layers, tops, near, vc, gr = sky_env[key], None, -99.0, -99.0, 0.0
             vis = vis_sm(rate, snow)
             wx = []
