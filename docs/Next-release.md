@@ -32,7 +32,8 @@
 
 ### Sample soundings
 
-- The May 3, 1999 sounding (the default) and "ARHT violent long-track tornado day" had heights 357 m too high, with air from underground at the bottom. They are corrected, so the default storm is weaker than before, and the sea-level pressure warning is gone.
+- The default sounding, "OUN 1999-05-03 2350Z classic Plains outbreak", is **not** the real balloon from Norman on May 3, 1999. It is a made-up sounding for a day like that, and its label now says "(not real)". For the real one, get station KOUN at 1999-05-04 00 UTC in the Atmosphere tab.
+- That sounding and "ARHT violent long-track tornado day" (also made up) had 1000 hPa at a ground 357 m above sea level, where the pressure is about 960 hPa. Their heights are lowered to fit and the levels below the ground are left out. The default storm is weaker than before, and the sea-level pressure warning is gone.
 
 ### Soundings from the internet
 

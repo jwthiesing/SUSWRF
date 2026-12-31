@@ -115,12 +115,12 @@ class SoundingSurface(unittest.TestCase):
 
     def test_bundled_arrays(self):
         # SHA-256 of the six consecutive float64 arrays parsed at a97b821.
-        # OUN and ARHT: of the text. Their heights had the station's 357 m in them twice, and were corrected after that.
+        # OUN and ARHT: of the text. Made-up soundings that had 1000 hPa at the ground, 357 m; corrected after that.
         expected = {
             "ARHT": "397b27f3728a2dfddeec0df38cd500c81650441b31b3022308c59777e0a69092",
             "CBN": "e2c2e38a03b19dec73303ed36899478bfc4f5d2647dc605868609ecbb2b66c0b",
             "MDSD": "439ed86696f4ff3d6f3ce93d79110dbc0d5bc56a1a443350a8aff24103c1d6d2",
-            "OUN": "4676b787a8e4101f18360cb2f90d8b7d968e5d77f8e2e200878481350bfa36be",
+            "OUN": "a15ec3a0ebc7a7a34a580b5b569241f7f67fd244e98b5174596b82680858edab",
         }
         for path in (PROJECT / "data" / "soundings").iterdir():
             s = snd.parse_file(path)
