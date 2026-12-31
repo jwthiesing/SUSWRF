@@ -48,6 +48,7 @@
 - In runs faster than real time, warnings and station plots no longer jump back and forth along GR2Analyst's loop.
 - Wind barbs for strong winds no longer run past the station.
 - 1,749 state mesonet sites join the airports, among them the Oklahoma, West Texas and Kansas mesonets. On the map, zoom in to see them.
+- In a fast run, GR2Analyst could sit on an old volume for half an hour of model time. It now gets the newest finished volume every 20 seconds.
 
 ### Microphysics, on every system
 
@@ -57,9 +58,46 @@
 - Air that blows in through a domain's edges now carries aerosols. Before, it carried none, and a long run slowly lost them. NSSL's and WDM6's cloud nuclei no longer fade at the edges either.
 - Storm and tornado zooms now pass on everything NSSL, P3, Jensen ISHMAEL and Thompson Hail/Graupel/Aerosol keep about their particles: numbers, volumes and shapes. Before, only part of it was passed on, and rain, graupel or hail in a zoom could get an impossible size or density.
 
+### Physics suites and fire
+
+- Two physics suites that couldn't start now do: the slab-soil one, and Grell-Devenyi on grids finer than 3 km.
+- With crown fire off, the fire model no longer reads past the end of an array.
+
+### Nests and tornado zooms
+
+- When a tornado zoom covers at least half of a storm's nest, it takes that nest over instead of running a second one beside it. The nest keeps the detail it has built up, and goes back to the storm when the zoom is removed or jumps to another storm's nests.
+- Overlapping nests with the same grid spacing now exchange the air they share. Before, each simulated it on its own and they drifted apart, which left a straight seam in the storm, for example between two tornado zooms. Storms in overlapping nests come out different from before.
+- Tornado zooms near each other share an outer nest when both fit in it. This needs storm nests to be on.
+- Two tornado zooms that stay almost on top of each other for a minute of model time merge into one.
+- Fronts no longer stall at the edge of a nest. They pass through nests and tornado zooms at their set speed, so runs with fronts and nests come out different from before.
+- A nest can be added by hand in a run started without nests, and while a tornado zoom is running. If one can't be added or moved, the map says why.
+- **Nests at once** now starts at 1. It was 2. Saved setups keep their own number.
+- The tornado zoom's and auto zoom's settings are in the Domain panel too, not only beside the map's zoom tool.
+
+### Moving domains
+
+- A fixed domain with storm-sized patches now moves at the grid motion you chose from the start. Before, it only moved once a storm neared its edge.
+- A fixed domain without storm-sized patches, or a patch at its size limit, no longer moves about twice as fast as asked.
+- The domain keeps its nests away from its edges.
+- A new grid motion picked during a run applies at once. The "Use for this run" button is gone.
+
+### Map
+
+- Swaths show at the resolution of the nest or tornado zoom that had the highest value at each place, not always the coarsest grid's. Finer grids give stronger values, so tracks through nests read higher than before. GR2Analyst's placefiles do the same.
+- New vorticity swaths show the strongest cyclonic vorticity near the ground. They are under Vorticity, on the chase map, and in GR2Analyst (`/poll/vorttrack.txt`).
+- On past frames, the outlines of patches, nests and tornado zooms are where they were then. A zoom's track stops at that time too.
+- Coarse blocks no longer show through nests where a run's patches overlap, and overlapping patches and nests are drawn once.
+- **Shade air masses** is off by default. Tick it in the fronts and drylines panel to tint the air behind them.
+
+### Setting up runs
+
+- Satellite towers and updraft mergers only happen with Auto outbreak on. Before, storms from fronts, drylines and initiation areas got them with it off too, so those runs come out different.
+- **Restart on it now** keeps the setup on the page. The run itself still ends.
+
 ### Radar
 
 - With the model on the processor, the radar now uses the reflectivity of Thompson, NSSL, Milbrandt-Yau, Purdue Lin, WSM5 and WDM6 themselves. It used a rough estimate before, which made Thompson's hail cores about 13 dBZ too weak and gave NSSL's a flat 70 dBZ. P3, Morrison, Kessler, WSM3 and WSM6 weren't affected, nor were NVIDIA cards. Jensen ISHMAEL, Ferrier and WSM7 still use the estimate everywhere, because ArWen has no reflectivity for them.
+- Where nests or patches overlap, the radar no longer counts their echo more than once. Two grids over the same ground read 3 dB too high, and four 6 dB. This changes GR2Analyst's feed too.
 
 ### Soundings
 
