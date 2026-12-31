@@ -5,8 +5,7 @@ GR2Analyst polls a folder laid out like Iowa State's Level II server (grlevel2.c
 each volume's time from its name and keeps only the last few hours ("Retain files for", 2 h or
 more), so the model's own dates (3 May 1999 for the default setup) never show up in it.  The feed
 lists each volume under the time it was written (its file's modification time, at least SPACING
-after the volume before, never ahead of the clock: a fast run's volumes wait their turn, at most MAX_LAG,
-and one that would wait longer is skipped) and hands GR2Analyst a copy with every time
+after the volume before, never ahead of the clock: of a fast run's volumes the newest there is each SPACING) and hands GR2Analyst a copy with every time
 inside moved to match (level2.retime), the way NWS's displaced-real-time simulations do with
 l2munger.  The copies are made when first listed and kept in output/cache/poll/<run>/<SITE>/
 (the newest run's only); the run's own files keep the model's times.
@@ -29,12 +28,6 @@ STALE_PART = 120.0          # s: a .part file this old is a write that died, not
 # s between listed volumes.  GR2Analyst fetches only the newest volume each poll (10 s), so two listed
 # within one poll (a fast run, or GR2Analyst busy downloading several sites) dropped one from its loop
 SPACING = 20
-# s a volume may wait for its turn.  A run making volumes faster than one every SPACING (fast models, several
-# radars) queued them without end: the feed fell an hour behind the model.  Such a run's feed lists every Nth
-# volume (N from the pace the run makes them, so a steady loop instead of bursts of skips; the same volumes at
-# every site); the rest stay in the run's folder.  A volume that would still wait longer is left out as well
-MAX_LAG = 90
-MAX_STRIDE = 8
 _ARCHIVE = re.compile(r"^([A-Z0-9]{4})(\d{8})_(\d{6})_V\d\d$")
 _POLL = re.compile(r"^([A-Z0-9]{4})_(\d{8})_(\d{6})(?:\.bz2)?$")
 _LOCK = threading.Lock()
@@ -68,24 +61,23 @@ def volumes(run_dir: Path | None, site: str, since: float = 0.0) -> list[tuple[P
     files.sort()
     if busy:
         files = [f for f in files if f[0] < min(busy)]
-    # every decision uses only the volumes before it, so each volume keeps its place from one listing to the next
-    out, prev, last, pace, n, k = [], 0, None, float(SPACING), 1, 0
-    for _, p, mtime in files:
-        if last is not None:
-            pace = 0.7 * pace + 0.3 * max(mtime - last, 0.5)
-        last = mtime
-        want = min(max(int(SPACING / pace + 0.25), 1), MAX_STRIDE)    # a little slower than the feed: the lag takes the rest
-        lag = (prev + SPACING - int(mtime)) if prev else 0
-        if want > n or (want < n and lag < MAX_LAG / 2):     # thin out at once, fill in again once caught up
-            n = want
-        k += 1
-        if (k - 1) % n:
-            continue
-        t = max(int(mtime), prev + SPACING) if prev else int(mtime)
-        if t - int(mtime) > MAX_LAG:
-            continue
-        prev = t
-        out.append((p, t))
+    # A run making volumes faster than one every SPACING (fast models): each SPACING after the volume before, the newest
+    # there is by then; the rest stay in the run's folder.  (It was every Nth, N from the run's pace: while the pace
+    # changed no volume's number came up, and GR2Analyst kept a run's 5-min volume until its 40th minute.)  A turn is
+    # decided once it is past, so each volume keeps its place from one listing to the next
+    out, i = [], 0
+    while i < len(files):
+        t = int(files[i][2])
+        if out:
+            turn = out[-1][1] + SPACING
+            if files[i][2] <= turn:
+                if now < turn + 1.0:
+                    break
+                while i + 1 < len(files) and files[i + 1][2] <= turn:
+                    i += 1
+                t = turn
+        out.append((files[i][1], t))
+        i += 1
     return out
 
 
