@@ -964,7 +964,7 @@ function stationNear(x, y) {
 
 // a forecast's run: the newest, or one picked by its start. The NAMs ended, so theirs is always picked
 const SF_ENDED = { nam: '2026-11-03T06', nam4km: '2026-11-03T06' };
-function showForecastRun() {
+function showForecastRun(fill = true) {              // fill: put a date in; not while one is being typed
   const m = $('sfSource').value, raob = m === 'raob', ended = SF_ENDED[m], every = m === 'hrrr' || m === 'rap' ? 1 : 6;
   if (ended) { if (!S.sfForced) S.sfRunWas = $('sfRunKind').value; $('sfRunKind').value = 'past'; }
   else if (S.sfForced) $('sfRunKind').value = S.sfRunWas;
@@ -978,9 +978,10 @@ function showForecastRun() {
   const was = +$('sfRunHour').value || 0;
   $('sfRunHour').innerHTML = Array.from({ length: 24 / every }, (_, k) => `<option value="${k * every}">${String(k * every).padStart(2, '0')}</option>`).join('');
   $('sfRunHour').value = was - was % every;
-  if (ended && (!$('sfRunDate').value || $('sfRunDate').value > ended.slice(0, 10))) { $('sfRunDate').value = ended.slice(0, 10); $('sfRunHour').value = +ended.slice(11); }
-  if (!$('sfRunDate').value) $('sfRunDate').value = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
-  $('sfRunDate').max = ended ? ended.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  if (fill && ended && (!$('sfRunDate').value || $('sfRunDate').value > ended.slice(0, 10))) { $('sfRunDate').value = ended.slice(0, 10); $('sfRunHour').value = +ended.slice(11); }
+  if (fill && !$('sfRunDate').value) $('sfRunDate').value = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  const last = ended ? ended.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  if ($('sfRunDate').max !== last) $('sfRunDate').max = last;
   const t = new Date(forecastRun());
   $('sfRunNote').textContent = (isNaN(t) ? '' : `Valid ${new Date(+t + 36e5 * (+$('sfFh').value || 0)).toISOString().slice(0, 13).replace('T', ' ')} UTC. `) +
     (m === 'hrrr' ? 'Runs since July 2014. One older than about three months is about a 70 MB download.' : ended ? 'Its last runs are from early November 2026, and they go away as they get older than about three months.' : 'Runs of about the last three months.');
@@ -3146,7 +3147,8 @@ function bindUI() {
     showForecastRun();
     fetchStations();
   };
-  $('sfRunKind').onchange = $('sfRunDate').onchange = $('sfRunHour').onchange = $('sfFh').oninput = showForecastRun;
+  $('sfRunKind').onchange = () => showForecastRun();
+  $('sfRunDate').onchange = $('sfRunHour').onchange = $('sfFh').oninput = () => showForecastRun(false);
   $('sfStation').onkeydown = e => {               // Enter after a name takes the list's first
     if (e.key !== 'Enter') return;
     if (!$('sfList').value && $('sfList').options.length) pickStation($('sfList').options[0].value); else $('sfGo').click();
