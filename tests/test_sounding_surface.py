@@ -115,23 +115,24 @@ class SoundingSurface(unittest.TestCase):
 
     def test_bundled_arrays(self):
         # SHA-256 of the six consecutive float64 arrays parsed at a97b821.
+        # OUN and ARHT: of the text. Their heights had the station's 357 m in them twice, and were corrected after that.
         expected = {
-            "ARHT": "417f7147ff94e2ac3a451ad440b64d713d1f710ceb71c3ed9552db17d5340311",
+            "ARHT": "397b27f3728a2dfddeec0df38cd500c81650441b31b3022308c59777e0a69092",
             "CBN": "e2c2e38a03b19dec73303ed36899478bfc4f5d2647dc605868609ecbb2b66c0b",
             "MDSD": "439ed86696f4ff3d6f3ce93d79110dbc0d5bc56a1a443350a8aff24103c1d6d2",
-            "OUN": "109425e2b6637e7bd15ea3979f73ba47c29431d632044fafb261f870a4f17303",
+            "OUN": "4676b787a8e4101f18360cb2f90d8b7d968e5d77f8e2e200878481350bfa36be",
         }
         for path in (PROJECT / "data" / "soundings").iterdir():
             s = snd.parse_file(path)
             key = path.name.split()[0]
-            raw = b"".join(a.tobytes() for a in (s.z, s.p, s.T, s.qv, s.u, s.v))
+            corrected = key in ("OUN", "ARHT")
+            raw = b"\n".join(path.read_bytes().splitlines()) if corrected else b"".join(a.tobytes() for a in (s.z, s.p, s.T, s.qv, s.u, s.v))
             want = expected.pop(key)
-            if sys.platform != "darwin":           # (a Mac's maths library rounds the last digit differently)
+            if corrected or sys.platform != "darwin":           # (a Mac's maths library rounds the last digit differently)
                 self.assertEqual(hashlib.sha256(raw).hexdigest(), want, path.name)
-            if key in ("OUN", "ARHT"):
-                self.assertRegex(s.surface_warnings()[0], r"104[01] hPa")
-            else:
-                self.assertEqual(s.surface_warnings(), [])
+            self.assertEqual(s.surface_warnings(), [])
+            if corrected:
+                self.assertAlmostEqual(s.zsfc, 357, delta=.1); self.assertAlmostEqual(s.psfc, 96007, delta=5)          # (the balloon: 959 hPa)
         self.assertFalse(expected)
 
 
