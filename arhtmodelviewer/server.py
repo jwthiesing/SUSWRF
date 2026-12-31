@@ -1896,6 +1896,9 @@ class Handler(BaseHTTPRequestHandler):
                 if text and (why := snd.misread(text)):
                     out["warning"] = why
                 return self._json(out)
+            if path == "/api/sounding/parse":
+                s = snd.parse_any(body.get("text", ""), body.get("title"))
+                return self._json(_sounding_payload(s, centre=body))
             if path == "/api/sounding/fetch":
                 # a balloon's or a forecast's sounding, kept with the imported ones (soundfetch.py)
                 from . import soundfetch
@@ -1905,9 +1908,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(dict(out, **LIBRARY.import_file("sounding", out["title"] + ".txt", text)))
                 except (LookupError, ValueError) as exc:
                     return self._error(400, str(exc))
-            if path == "/api/sounding/parse":
-                s = snd.parse_any(body.get("text", ""), body.get("title"))
-                return self._json(_sounding_payload(s, centre=body))
             if path == "/api/sounding/analytic":
                 s = snd.weisman_klemp(theta_sfc=float(body.get("theta_sfc", 300)), qv0=float(body.get("qv0", 14)),
                                       shear_ms=float(body.get("shear", 35)),
