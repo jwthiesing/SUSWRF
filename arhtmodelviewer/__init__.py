@@ -62,8 +62,7 @@ _https_certificates()
 # a test's process ends itself before it fills the computer's memory (memguard.py); the app's own has no such limit
 from . import memguard  # noqa: E402
 
-if memguard.wanted():
-    memguard.start()
+memguard.begin()
 
 
 def _backend_argument():

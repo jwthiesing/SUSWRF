@@ -110,10 +110,21 @@ def start() -> None:
     threading.Thread(target=watch, name="memguard", daemon=True).start()
 
 
-def wanted() -> bool:
-    """Whether this process is a test's: a script in tests/, or started by one."""
+def _script() -> str:
+    """The name of the script in tests/ that this process runs, or nothing."""
     main = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
-    return os.environ.get("ARHT_MEMORY_GUARD") == "1" or os.path.basename(os.path.dirname(main)) == "tests"
+    return os.path.basename(main) if os.path.basename(os.path.dirname(main)) == "tests" else ""
+
+
+def begin() -> None:
+    """For a test's process (a script in tests/, or one that a test started): the limit.  A script that is no unit test runs storms, servers
+    or browsers, so it also waits for its turn, and has it until it ends."""
+    script = _script()
+    if script or os.environ.get("ARHT_MEMORY_GUARD") == "1":
+        start()
+    if script.endswith(".py") and not script.startswith("test_") and "turn" not in _ON:
+        _ON["turn"] = turn(lambda x: print(x, file=sys.stderr, flush=True))
+        _ON["turn"].__enter__()                                         # (the system gives the lock back when the process ends)
 
 
 @contextlib.contextmanager

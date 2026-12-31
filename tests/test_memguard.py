@@ -52,6 +52,18 @@ class MemoryLimit(unittest.TestCase):
         for one, two in zip(got, got[1:]):
             self.assertLessEqual(one[1], two[0])
 
+    def test_a_heavy_script_waits_by_itself(self):
+        folder = Path(self.tmp) / "tests"
+        folder.mkdir()
+        (folder / "storm.py").write_text(f"import sys, time\nsys.path.insert(0, {str(ROOT)!r})\nimport arhtmodelviewer\n"
+                                         "a = time.time(); time.sleep(0.5); print('limit' in arhtmodelviewer.memguard._ON, a, time.time())")
+        env = {k: v for k, v in os.environ.items() if k not in ("ARHT_MEMORY_GUARD", "ARHT_HEAVY_TURN")}
+        env.update(TMPDIR=self.tmp, TEMP=self.tmp, ARHTMODELVIEWER_NO_UPDATE="1")
+        ps = [subprocess.Popen([sys.executable, str(folder / "storm.py")], cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+        a, b = sorted((p.communicate(timeout=120)[0].split() for p in ps), key=lambda r: float(r[1]))
+        self.assertEqual((a[0], b[0]), ("True", "True"))
+        self.assertLessEqual(float(a[2]), float(b[1]))
+
     def setUp(self):
         import tempfile
         d = tempfile.TemporaryDirectory()                            # (its own lock: a heavy test may be running)

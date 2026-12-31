@@ -190,6 +190,4 @@ def _count(name, spent):
 
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
-    import tests  # noqa: F401 - its memory limit
-    with sys.modules["arhtmodelviewer_memguard"].turn():           # (one storm at a time on a computer)
-        raise SystemExit(main())
+    raise SystemExit(main())
