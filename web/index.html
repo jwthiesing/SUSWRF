@@ -352,7 +352,7 @@
         <option value="3">3:1 (a third)</option><option value="4">4:1 (a quarter)</option></select></label></div>
       <div id="refineRow" class="row grid2 hidden">
         <label title="Each nest's side. It sits on its storm's updraft and moves with it.">Nest size (km) <input id="refineKm" type="number" min="4" max="400" step="any" value="40"></label>
-        <label title="At most this many nests at once, on the strongest storms followed for 10 min or more.">Nests at once <input id="refineMax" type="number" min="1" max="12" step="1" value="2"></label>
+        <label title="At most this many nests at once, on the strongest storms followed for 10 min or more.">Nests at once <input id="refineMax" type="number" min="1" max="12" step="1" value="1"></label>
         <label title="A second, finer level inside each nest, on its low-level mesocyclone (the 0-3 km updraft helicity maximum), placed once the nest has run 5 min and moved with the mesocyclone. With 2:1 nests on a 1 km grid, 2:1 here gives 1 km, 500 m on the storm and 250 m on the mesocyclone. None finer than 100 m.">Inner nests <select id="refineInner">
           <option value="0">Off</option><option value="2">2:1</option><option value="3">3:1</option><option value="4">4:1</option></select></label>
         <label title="Each inner nest's side.">Inner size (km) <input id="refineInnerKm" type="number" min="2" max="200" step="any" value="16"></label>

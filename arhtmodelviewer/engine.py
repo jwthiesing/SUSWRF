@@ -88,7 +88,7 @@ class EngineOptions:
     lbc_renew_margin: float = 300.0       # s before moving-air-mass edge tables run out to renew them
     refine_ratio: int = 0                 # storm-following refinement nests (nest.py): this x finer (0 = none)
     refine_km: float = 40.0               # km a side
-    refine_max: int = 2                   # at most this many at once
+    refine_max: int = 1                   # at most this many at once
     refine_inner_ratio: int = 0           # a second level inside each nest, on its low-level mesocyclone (0 = none)
     refine_inner_km: float = 16.0
     ls_w_cms: float = 0.0                 # large-scale ascent (largescale.py): peak cm/s, 0 = none

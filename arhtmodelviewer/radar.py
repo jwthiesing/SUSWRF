@@ -1042,9 +1042,13 @@ def build_fields(patches, env, tracker=None, refine: bool = False, nests=(), hol
     found = _merge_tornadoes([d for f in fields.values() for d in f.found])
     tors = (tracker.update(float(getattr(env, "clock", 0.0)), found) if tracker is not None
             else [Tornado.grown(d) for d in found])
+    # (a patch's box as a hole: whole to its edges, its share handed on to a patch it overlaps over PATCH_SEAM cells)
+    boxes = list(holes) + [(f.x0, f.y0, f.x0 + f.nx * f.dx, f.y0 + f.ny * f.dx, 0, pid, 0.0, PATCH_SEAM * f.dx)
+                           for pid, f in fields.items() if level[pid] == 0]
     for pid, f in fields.items():
         f.finish(env, tors)
-        _crossfade(f, [h for h in holes if h[4] > level[pid]], next((h for h in holes if h[5] == pid), None))
+        own = next((h for h in boxes if h[5] == pid), None)
+        _crossfade(f, [h for h in holes if h[4] > level[pid]], own if level[pid] else None, _beside(own, boxes))
     return fields
 
 
@@ -1052,34 +1056,79 @@ def _in_holes(x: float, y: float, holes) -> bool:
     return any(h[0] <= x < h[2] and h[1] <= y < h[3] for h in holes)
 
 
-def _hole_weight(f: "PatchRadarFields", hole):
-    """0..1 on the field's columns: how much the nest of ``hole`` takes over there (0 outside it and in its
-    boundary zone, 1 from d0 + ramp inside its edge), or None where the field and the nest do not meet."""
+PATCH_SEAM = 6.0         # cells over which one patch's echo passes into another's where they overlap
+
+
+def _beside(own, boxes) -> list:
+    """``own`` and the other grids of its level over some of the same ground, or [] if there are none."""
+    if own is None:
+        return []
+    near = [h for h in boxes if h[4] == own[4] and h[5] != own[5]
+            and h[0] < own[2] and h[2] > own[0] and h[1] < own[3] and h[3] > own[1]]
+    return [own] + near if near else []
+
+
+def _own_share(f: "PatchRadarFields", grids):
+    """0..1 on the field's columns: what the first of ``grids`` (_beside) shows of the ground it shares with the
+    others.  The sweep adds every grid's echo up, so two over the same ground read 3 dB too high.  Each point is the
+    grid's it is deepest inside (as overlap.py's ownership), over a ramp where that changes: the shares add to 1."""
+    import cupy as cp
+    q = [_hole_depth(f, h) for h in grids]
+    part = []
+    for k, a in enumerate(q):
+        g = cp.clip(a, 0.0, 1.0)
+        for j, b in enumerate(q):
+            if j != k:
+                g = g * cp.clip(0.5 + 0.5 * (a - b), 0.0, 1.0)
+        part.append(g)
+    total = sum(part)
+    return cp.where(total > 0.0, part[0] / cp.maximum(total, 1.0e-12), 0.0)
+
+
+def _hole_depth(f: "PatchRadarFields", hole):
+    """How far inside ``hole``'s taking over the field's columns are: 0 where it starts, 1 where it is whole."""
     import cupy as cp
     x0, y0, x1, y1, _, _, d0, ramp = hole
-    if x1 <= f.x0 or x0 >= f.x0 + f.nx * f.dx or y1 <= f.y0 or y0 >= f.y0 + f.ny * f.dx:
-        return None
     X = f.x0 + (cp.arange(f.nx, dtype=cp.float32) + 0.5) * f.dx
     Y = f.y0 + (cp.arange(f.ny, dtype=cp.float32) + 0.5) * f.dx
     dx_in = cp.minimum(X - x0, x1 - X)[None, :]
     dy_in = cp.minimum(Y - y0, y1 - Y)[:, None]
     d = cp.minimum(dx_in, dy_in)                     # m inside the nest's edge (negative outside)
-    return cp.clip((d - d0) / ramp, 0.0, 1.0)
+    return (d - d0) / ramp
 
 
-def _crossfade(f: "PatchRadarFields", over, own) -> None:
+def _hole_weight(f: "PatchRadarFields", hole):
+    """0..1 on the field's columns: how much the nest of ``hole`` takes over there (0 outside it and in its
+    boundary zone, 1 from d0 + ramp inside its edge), or None where the field and the nest do not meet."""
+    import cupy as cp
+    x0, y0, x1, y1 = hole[:4]
+    if x1 <= f.x0 or x0 >= f.x0 + f.nx * f.dx or y1 <= f.y0 or y0 >= f.y0 + f.ny * f.dx:
+        return None
+    return cp.clip(_hole_depth(f, hole), 0.0, 1.0)
+
+
+def _crossfade(f: "PatchRadarFields", over, own, beside=()) -> None:
     """Each grid's share of the echo where nests overlap it: a coarser grid fades out across a ramp just inside
     each finer nest (``over``) as that nest (``own``, for a nest's own field) fades in, so the shares add to 1
     and reflectivity, velocity and dual-pol run on across the edge.  A hard cut left a low-echo line there:
     the sampler interpolates log Z, and the masked cells pulled the coarse grid's values down for a cell
-    outside the nest.  Applied as log(weight) on the log fields (Z, Zv and rho's Z scale with it) and to KDP."""
+    outside the nest.  Where grids of one level overlap (``beside``: _beside), what they take over together is shared
+    out between them (_own_share).  Applied as log(weight) on the log fields (Z, Zv and rho's Z scale with it) and to KDP."""
     import cupy as cp
     w = None
     for h in over:
         a = _hole_weight(f, h)
         if a is not None:
             w = (1.0 - a) if w is None else w * (1.0 - a)
-    if own is not None:
+    if beside:
+        a = _own_share(f, beside)
+        if own is not None:                          # (a nest: of what the nests there take over from the coarser grid)
+            rest = 1.0
+            for h in beside:
+                rest = rest * (1.0 - cp.clip(_hole_depth(f, h), 0.0, 1.0))
+            a = a * (1.0 - rest)
+        w = a if w is None else w * a
+    elif own is not None:
         a = _hole_weight(f, own)
         if a is not None:
             w = a if w is None else w * a

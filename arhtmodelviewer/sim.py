@@ -67,7 +67,7 @@ DEFAULT_SETTINGS = {
     # storm-following refinement nests (nest.py): up to "max" grids "ratio" x finer (2-4; 0 = none), "size_km"
     # a side, each on one of the strongest storms, two-way (the parent carries what the nest resolves)
     # "inner_ratio": a second level inside each nest, "inner_km" a side, on its low-level mesocyclone (UH03)
-    "refine": {"ratio": 0, "size_km": 40.0, "max": 2, "inner_ratio": 0, "inner_km": 16.0},
+    "refine": {"ratio": 0, "size_km": 40.0, "max": 1, "inner_ratio": 0, "inner_km": 16.0},
     # large-scale ascent during the run (largescale.py): peak w_cms cm/s at half of top_km, 0 = none; single-sounding
     # runs only (the synoptic / ERA5 / HRRR weather brings its own)
     "large_scale": {"w_cms": 0.0, "top_km": 10.0},
@@ -958,7 +958,7 @@ class Simulation:
             persistence=float(s.get("persistence", 0.0)), fixed_km=fixed_km, fixed_km_y=fixed_km_y, max_km=max_km,
             domain_shape=None if hc.get("on") else shape,
             refine_ratio=self._refine_ratio(grid), refine_km=float((s.get("refine") or {}).get("size_km") or 40.0),
-            refine_max=max(1, int((s.get("refine") or {}).get("max") or 2)),
+            refine_max=max(1, int((s.get("refine") or {}).get("max") or 1)),
             storm_patches=bool(dom.get("storm_patches", True)),
             # (a hurricane's domain keeps its one patch on its cyclone)
             fixed_window=not (hc.get("on") or wc.get("on") or lone_fire),
@@ -4763,9 +4763,10 @@ class Simulation:
         on top: each nest without its boundary frame (driven by the parent), trimmed to whole parent cells, and
         those cells blanked, in its parent and in any other grid of that level over the same ground, so no coarse
         grid shows through where the nest has no echo.  Outer levels first, so an inner nest blanks its outer
-        nest's codes before they are packed."""
+        nest's codes before they are packed.  Nests over the same ground: _nests_once."""
         from . import okubo
         from .nest import iter_levels
+        drawn = {}
         for lv in iter_levels(self.engine.nests):           # (outer levels first)
             for n in lv.items:
                 pr, r = n.parent_rect(), n.ratio
@@ -4806,7 +4807,35 @@ class Simulation:
                         a0, b0 = pr.i0 + q - g.rect.i0, pr.j0 + q - g.rect.j0
                         if name in made[g.id]:
                             made[g.id][name][max(b0, 0):max(b0 + pr.ny - 2 * q, 0), max(a0, 0):max(a0 + pr.nx - 2 * q, 0)] = 0
-                    per.setdefault(name, []).append((metas[q], arr[f:arr.shape[0] - f, f:arr.shape[1] - f]))
+                    shown = arr[f:arr.shape[0] - f, f:arr.shape[1] - f]
+                    per.setdefault(name, []).append((metas[q], shown))
+                    drawn.setdefault(name, []).append((metas[q], shown, r))
+        for grids in drawn.values():
+            if len(grids) > 1:
+                self._nests_once(grids)
+
+    @staticmethod
+    def _nests_once(grids) -> None:
+        """One product of the nests [(meta, codes, ratio)], each spot left in one of them: the innermost level there,
+        and of that level the nest it is deepest inside, as on the radar (radar._own_share)."""
+        for k, (m, codes, _) in enumerate(grids):
+            x = m["x0"] + (np.arange(codes.shape[1]) + 0.5) * m["dx"]
+            y = m["y0"] + (np.arange(codes.shape[0]) + 0.5) * m["dx"]
+
+            def depth(g):
+                q, _, r = g
+                side = min(q["x1"] - q["x0"], q["y1"] - q["y0"])
+                ramp = max(min(3.0 * q["dx"] * r, 0.2 * side), q["dx"] * r)
+                return np.minimum(np.minimum(x - q["x0"], q["x1"] - x)[None, :],
+                                  np.minimum(y - q["y0"], q["y1"] - y)[:, None]) / ramp
+            mine = depth(grids[k])
+            for j, g in enumerate(grids):
+                q = g[0]
+                if (j == k or q["nest"] < m["nest"] or q["x0"] >= m["x1"] or q["x1"] <= m["x0"]
+                        or q["y0"] >= m["y1"] or q["y1"] <= m["y0"]):
+                    continue
+                d = depth(g)
+                codes[(d > 0) & ((q["nest"] > m["nest"]) | (d > mine) | ((d == mine) & (j < k)))] = 0
 
     def _yield_wanted(self) -> bool:
         """Whether _yield_lock would let the page's requests in now (some waiting, not let in too recently)."""

@@ -234,7 +234,7 @@ function applySetupToForm() {
   const rf = s.refine || {};
   $('refineRatio').value = String(rf.ratio || 0);
   $('refineKm').value = rf.size_km || 40;
-  $('refineMax').value = rf.max || 2;
+  $('refineMax').value = rf.max || 1;
   $('refineInner').value = String(rf.inner_ratio || 0);
   $('refineInnerKm').value = rf.inner_km || 16;
   $('refineRow').classList.toggle('hidden', !(+$('refineRatio').value));
@@ -352,7 +352,7 @@ function readSetupFromForm() {
   s.grid_follow_min = +$('gridFollowMin').value;
   s.large_scale = { w_cms: Math.max(0, +$('lsW').value || 0), top_km: Math.min(16, Math.max(4, +$('lsTop').value || 10)) };
   s.refine = { ratio: +$('refineRatio').value, size_km: Math.min(400, Math.max(4, +$('refineKm').value || 40)),
-    max: Math.min(12, Math.max(1, Math.round(+$('refineMax').value || 2))),
+    max: Math.min(12, Math.max(1, Math.round(+$('refineMax').value || 1))),
     inner_ratio: +$('refineInner').value, inner_km: Math.min(200, Math.max(2, +$('refineInnerKm').value || 16)) };
   const tk = $('terrainKind').value;
   s.terrain = tk ? { on: true, kind: tk, scale: Math.min(5, Math.max(0, +$('terrainScale').value || 0)),
