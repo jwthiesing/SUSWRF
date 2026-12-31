@@ -80,4 +80,17 @@ test('the station list has the balloons of that year, and finds a station by id 
   assert.equal($('sfList').value, 'OUN');
 });
 
+test('Restart on it now keeps the settings, once', () => {
+  const store = {}, sessionStorage = { getItem: k => k in store ? store[k] : null, setItem: (k, v) => { store[k] = v; }, removeItem: k => { delete store[k]; } };
+  const setup = { grid: '500m', radars: [{ icao: 'KTLX' }], boundaries: [] };
+  const go = (S, active) => new Function('$', 'S', 'sessionStorage', 'readSetupFromForm', 'runActive', part('const RESTART_KEY') +
+    part('function keepForRestart') + part('function keptFromRestart') + ';keepForRestart(); return [keptFromRestart(), keptFromRestart()];')(
+    () => ({ checked: true }), S, sessionStorage, () => setup, () => active);
+  assert.deepEqual(go({ run: null }, false), [{ settings: setup, keepSeed: true }, null]);
+  // a front drawn into the run going on, and a radar added to it; the grid is the one picked for the next run
+  const run = { settings: { grid: '1km', radars: [{ icao: 'KTLX' }, { icao: 'KINX' }], boundaries: [{ kind: 'cold' }] } };
+  assert.deepEqual(go({ run }, true)[0].settings, { grid: '500m', radars: run.settings.radars, boundaries: run.settings.boundaries });
+  assert.deepEqual(setup.boundaries, []);
+});
+
 process.exitCode = fail ? 1 : 0;

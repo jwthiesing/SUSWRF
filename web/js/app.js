@@ -109,7 +109,9 @@ async function boot() {
   fillSoundingList('');
   fillPocketList('');
   S.palettes = palettes;
+  const kept = keptFromRestart();                // (Restart on it now: the settings there were)
   if (st.status && st.status !== 'none') adoptRun(st);
+  else if (kept) { Object.assign(S.setup, kept.settings); $('keepSeed').checked = !!kept.keepSeed; }
   applySetupToForm();
   runControls(st);
   if (st.status && st.status !== 'none') setStatus(st.status, st.status[0].toUpperCase()+st.status.slice(1));
@@ -146,10 +148,32 @@ async function checkUpdate(onLoad) {
   $('updateLater').onclick = () => d.remove();
 }
 
+// the settings on the page, kept over a restart for this tab (boot puts them back).  What is changed in a run going on
+// is the run's own: its radars, merger cells and fronts
+const RESTART_KEY = 'arht.restart';
+function keepForRestart() {
+  const s = JSON.parse(JSON.stringify(readSetupFromForm())), run = runActive() && !S.detached && S.run.settings;
+  if (run) for (const k of ['radars', 'nudgers', 'boundaries', 'low']) if (run[k]) s[k] = run[k];
+  sessionStorage.setItem(RESTART_KEY, JSON.stringify({ settings: s, keepSeed: $('keepSeed').checked }));
+}
+
+function keptFromRestart() {                       // once: a later reload starts from the defaults, as ever
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(RESTART_KEY));
+    sessionStorage.removeItem(RESTART_KEY);
+    return kept && kept.settings ? kept : null;
+  } catch (e) { return null; }
+}
+
 async function restartForUpdate(force) {
+  try { keepForRestart(); }
+  catch (e) {
+    console.warn('settings not kept', e);
+    if (!await ask('Restart without keeping your settings?\n\nThis browser could not store them. Cancel and use Save setup to keep them.', 'Restart anyway')) return;
+  }
   setStatus('idle', 'Updating SUS-WRF…');
   try { await api('/api/update/restart', { force: !!force }); }
-  catch (e) { notify('Update: ' + e.message); return; }
+  catch (e) { keptFromRestart(); notify('Update: ' + e.message); return; }
   await new Promise(r => setTimeout(r, 1500));
   for (let i = 0; i < 180; i++) {               // the server goes down and comes back on the new code: then reload
     try { const u = await getJSON('/api/update'); if (!u.changed) { location.reload(); return; } } catch (e) { /* down */ }
