@@ -2404,6 +2404,11 @@ class Simulation:
         except Exception:                     # (the zoom aligns itself anyway, within tornado.SNAP_KM)
             got = None
         px, py = (got[0], got[1]) if got is not None else (x0, y0)
+        spot = self._az_spot(float(px), float(py), bool(s["tornado"]))
+        if spot is None:                      # (its rotation is one a zoom is on: another storm first)
+            self._az_skip[s["storm"]] = t + AZ_COOLDOWN
+            self._az_status = f"on storm{'s' if mine > 1 else ''} {on}" if mine else "watching the storms"
+            return
         detail = str(az.get("detail") or "ultra")
         if detail not in tz.DETAIL or detail in ("pc10", "pc1"):
             detail = "ultra"                 # (the PC explosion grids only by hand)
@@ -2418,7 +2423,7 @@ class Simulation:
         if start:
             size *= tz.DETAIL[start][2] / tz.DETAIL[detail][2]
         try:
-            z = eng.tornado_box(px, py, size, put, core=bool(az.get("core")) and not eng.zooms and not start,
+            z = eng.tornado_box(spot[0], spot[1], size, put, snap_km=spot[2], core=bool(az.get("core")) and not eng.zooms and not start,
                                 core_dx=az.get("core_dx"), core_km=az.get("core_km"), add=bool(eng.zooms))
         except ValueError as exc:
             eng.note("nest", f"auto tornado zoom could not go on storm #{s['storm']}: {exc}")
@@ -2758,11 +2763,34 @@ class Simulation:
                 self._az_companion(z.id, rec, (far[0], far[1], tw.get("kind", "meso"), 0.0), st, t,
                                    self.settings.get("auto_zoom") or {}, "twin")
 
+    def _az_spot(self, x: float, y: float, tornado: bool):
+        """Where one more zoom on ground point (x, y) goes, (x, y, its own snap in km or None: as usual) -- None when it
+        would land on a vortex a zoom is on already.  It goes onto the rotation nearest the point: the strongest
+        within reach is often the neighbour's, and a companion put on a storm's second mesocyclone went 3 km over onto
+        the vortex of the companion beside it, two zooms on one spot.  ``tornado``: a tornado is at (x, y), so a
+        rotation over 1 km off is another one, and it goes where it was asked to."""
+        from . import tornado as tz
+        eng = self.engine
+        if not eng.zooms:
+            return x, y, None
+        a = eng.tornado_aim(x, y, tz.SNAP_KM)
+        if a["kind"] is None:
+            return x, y, 0.0
+        for z in eng.zooms:
+            f = getattr(z, "found", None)
+            if self._az_in_box(z, a["x"], a["y"], AZ_TWIN_MARGIN) or (
+                    f is not None and math.hypot(f[3] - a["x"], f[4] - a["y"]) < AZ_TWIN_SEP):
+                return (x, y, 0.0) if tornado and math.hypot(a["x"] - x, a["y"] - y) > 1000.0 else None
+        return a["x"], a["y"], 0.0
+
     def _az_companion(self, zid: int, rec: dict, v, st, t: float, az: dict, what: str) -> None:
         """A companion zoom on vortex ``v`` (x, y, kind, strength) of zoom ``zid``'s storm: built up from the auto
         zoom's first detail on a mesocyclone, at the detail on a tornado; not counted against "storms at once"."""
         from . import tornado as tz
         eng = self.engine
+        spot = self._az_spot(float(v[0]), float(v[1]), v[2] == "tornado")
+        if spot is None:                          # (a zoom is on that vortex already: looked at again at the next look)
+            return
         detail = str(az.get("detail") or "ultra")
         if detail not in tz.DETAIL or detail in ("pc10", "pc1"):
             detail = "ultra"
@@ -2771,7 +2799,7 @@ class Simulation:
         put = start or detail
         size = float(az.get("size_km") or tz.DETAIL[detail][2]) * (tz.DETAIL[put][2] / tz.DETAIL[detail][2])
         try:
-            z2 = eng.tornado_box(float(v[0]), float(v[1]), size, put, add=True)
+            z2 = eng.tornado_box(spot[0], spot[1], size, put, snap_km=spot[2], add=True)
         except ValueError as exc:
             eng.note("nest", f"auto tornado zoom: no companion on storm #{rec['storm']}'s {what}: {exc}")
             return
@@ -2857,8 +2885,9 @@ class Simulation:
             detail = "ultra"
         detail = self._az_affordable(detail)
         size = float(az.get("size_km") or tz.DETAIL[detail][2])
+        spot = self._az_spot(float(c.x), float(c.y), True) or (float(c.x), float(c.y), None)
         try:
-            z = eng.tornado_box(float(c.x), float(c.y), size, detail, core=bool(az.get("core")) and not eng.zooms,
+            z = eng.tornado_box(spot[0], spot[1], size, detail, snap_km=spot[2], core=bool(az.get("core")) and not eng.zooms,
                                 core_dx=az.get("core_dx"), core_km=az.get("core_km"), add=bool(eng.zooms))
         except ValueError as exc:
             eng.note("nest", f"auto tornado zoom could not go on the tornado at {c.x / 1000:.0f}, {c.y / 1000:.0f} km: "

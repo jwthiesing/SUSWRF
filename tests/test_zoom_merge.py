@@ -39,6 +39,12 @@ class ZoomMerge(unittest.TestCase):
         self.assertEqual(self.run_for(30), [1])
         self.assertIn("merged into #1", self.e.log[-1])
 
+    def test_following_the_very_same_rotation(self):
+        a, b = self.zoom(1, 0, 0), self.zoom(2, 250, 125)
+        a.found = b.found = (0, 0, 0.12, 100.0, 50.0)
+        self.assertEqual(self.run_for(10), [1, 2])
+        self.assertEqual(self.run_for(10), [1])                  # (it costs as much as the one it covers)
+
     def test_two_vortices_near_each_other(self):
         self.zoom(1, 0, 0), self.zoom(2, 0, 2500)
         self.assertEqual(self.run_for(600), [1, 2])

@@ -180,6 +180,7 @@ STORM_RETIRE = 900.0
 MAX_ZOOMS = 6           # tornado zooms at once (Engine.tornado_box add): each its own nests on the shared levels
 ZOOM_SAME = 0.8              # of each of two zooms' boxes under the other: one vortex, one zoom (_merge_zooms)
 ZOOM_SAME_FOR = 60.0         # s of model time, for that long
+ZOOM_SAME_SPIN = 10.0         # s: ... when both follow the very same rotation (within 300 m): each costs as much as the other
 CELL_BYTES = 600.0      # GPU bytes per patch cell: Morrison + TKE + scratch + one radar's fields, measured
                         # 555 in big 1 km patches, more in small ones (2026-10-22; was 450, the model alone)
 
@@ -975,7 +976,9 @@ class Engine:
                 if min(_share(qa, qb), _share(qb, qa)) < ZOOM_SAME:
                     continue
                 t0 = now[(a.id, b.id)] = was.get((a.id, b.id), self.t)
-                if self.t - t0 < ZOOM_SAME_FOR:
+                fa, fb = getattr(a, "found", None), getattr(b, "found", None)
+                spin = fa is not None and fb is not None and math.hypot(fa[3] - fb[3], fa[4] - fb[4]) < 300.0
+                if self.t - t0 < (ZOOM_SAME_SPIN if spin else ZOOM_SAME_FOR):
                     continue
                 keep, gone = sorted((a, b), key=lambda z: (z.core is None, round(float(z.chain[-1].env.grid.dx), 3),
                                                            z.id in auto, z.id))
