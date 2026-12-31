@@ -268,6 +268,15 @@ AZ_MIN_FRAC = 0.7
 AZ_LEVEL = 0.4             # the parabola's rate now at least this x the line's (not levelling off)
 AZ_FAIL = 900.0            # s: a zoom of its own on a storm that has made no tornado by then comes off
 AZ_ONTO = 3000.0           # m: a zoom of its own without a vortex this far off its storm's rotation is put back on it
+# ... and one following a vortex of its own only when that is very weak and going nowhere (Simulation._az_weak): on every
+# search for AZ_WEAK_FOR s in a row under AZ_WEAK_WIND near it, under AZ_WEAK_DP down and not strengthening (its last half
+# no more than AZ_WEAK_RISE x its first), no tornado by it, and its storm's own rotation AZ_ONTO or more off and at least
+# AZ_WEAK_BETTER x as strong on the same grid.  One look otherwise starts the time again
+AZ_WEAK_FOR = 300.0
+AZ_WEAK_WIND = 20.0        # m/s (EF0 starts at 29)
+AZ_WEAK_DP = 1.0           # hPa
+AZ_WEAK_RISE = 1.1
+AZ_WEAK_BETTER = 1.5
 AZ_KEEP_NEAR = 10000.0     # m: its storm's rotation within this of it keeps it (it was any storm's within 18 km)
 AZ_GONE = 180.0            # s: its storm gone from the warnings' looks this long (and no storm track near), it comes off
 AZ_TOR_NEAR = 8000.0       # m: a tornado the radar finds this near a zoom is in it (Simulation._zoom_tornado)
@@ -2264,6 +2273,7 @@ class Simulation:
             held = bool(getattr(z, "twin", None)) or rec.get("companion") is not None
             if held:
                 # (a twin box or a companion: _az_twins keeps it on its vortices -- not moved onto the storm's rotation)
+                rec.pop("weak", None)
                 if st is not None:
                     rec["seen"] = t
                     alive = alive or st["tornado"] or st["vrot"] >= AZ_KEEP_VROT
@@ -2280,13 +2290,19 @@ class Simulation:
                 gx, gy = (st["tx"], st["ty"]) if st["tornado"] else (st.get("rx", st["x"]), st.get("ry", st["y"]))
                 off = math.hypot(gx - z.x, gy - z.y)
                 own = z.found is not None and z.found[2] >= tz.FOLLOW_ZETA and getattr(z, "lost_since", None) is None
-                if off > AZ_ONTO and not own:
+                weak = self._az_weak(rec, z, st, gx, gy, t) if own and off > AZ_ONTO else False
+                if not weak and (not own or off <= AZ_ONTO):
+                    rec.pop("weak", None)
+                if off > AZ_ONTO and (not own or weak):
                     z.recentre(gx, gy)
+                    rec.pop("weak", None)
                     self._frame_now = True
                     if t - rec.get("onto_note", -1e9) > 600.0:
                         rec["onto_note"] = t
                         eng.note("nest", f"auto tornado zoom #{zid} back onto storm #{st['storm']}'s rotation "
-                                         f"({off / 1000:.1f} km off it, no vortex of its own)")
+                                         f"({off / 1000:.1f} km off it, "
+                                         + (f"on a very weak spin for {AZ_WEAK_FOR / 60:.0f} min)" if weak else
+                                            "no vortex of its own)"))
                     off = 0.0
                 alive = alive or ((st["tornado"] or st["vrot"] >= AZ_KEEP_VROT) and off <= AZ_KEEP_NEAR)
             if alive or t - rec["born"] < AZ_SETTLE:
@@ -2877,6 +2893,36 @@ class Simulation:
         self.settings["grid_now"] = out["dx"]
         self._frame_now = True
         return out
+
+    def _az_weak(self, rec: dict, z, st: dict, gx: float, gy: float, t: float) -> bool:
+        """Has auto zoom ``z`` been on a very weak spin (AZ_WEAK_*) all of AZ_WEAK_FOR s, with its storm ``st``'s own
+        rotation, at (gx, gy), clearly stronger?  Called on every look with no tornado in it; any doubt is a no."""
+        from . import tornado as tz
+        since = rec.get("weak")
+        if since is not None and since > t:            # (the run went back)
+            since = None
+        pts = [p for p in z.track if len(p) > 5 and t - AZ_WEAK_FOR <= p[0] <= t
+               and p[0] >= (t - 5.0 * tz.FOLLOW_EVERY if since is None else since)]
+        ok = (bool(pts) and t - pts[-1][0] <= 5.0 * tz.FOLLOW_EVERY
+              and (st["tornado"] or st["vrot"] >= AZ_KEEP_VROT)
+              and t - (getattr(z, "_tor_t", None) or -math.inf) > AZ_WEAK_FOR
+              and all(p[5] < AZ_WEAK_WIND and p[3] > -AZ_WEAK_DP for p in pts))
+        if ok:
+            now, spin = tz.compare_spin(z.patches(), (gx, gy), (z.x, z.y))
+            ok = now is not None and now >= AZ_WEAK_BETTER * spin
+        if not ok or since is None:
+            rec["weak"] = t if ok else None
+            return False
+        if t - since < AZ_WEAK_FOR:
+            return False
+        mid = t - 0.5 * AZ_WEAK_FOR
+        a, b = [p for p in pts if p[0] < mid], [p for p in pts if p[0] >= mid]
+        if len(a) < 5 or len(b) < 5:
+            return False
+        if any(sum(p[k] for p in b) / len(b) > AZ_WEAK_RISE * sum(p[k] for p in a) / len(a) for k in (4, 5)):
+            rec["weak"] = t                            # (getting stronger: it may yet become a tornado)
+            return False
+        return True
 
     def _own_tornado(self, z, t: float):
         """A tornado on zoom ``z``'s own finest grid: its vortex at EF0 near the ground (tornado.CORE_ON_WIND), as

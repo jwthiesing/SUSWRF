@@ -1016,6 +1016,19 @@ def low_vortex(patches, x: float, y: float, reach: float, prefer_near: bool = Fa
     return None
 
 
+def compare_spin(patches, there, here):
+    """How strong the near-ground rotation (low_vortex) is within MESO_REACH of ``there`` and within NEAR of ``here``
+    ((x, y) ground points), both on the first of ``patches`` that holds the two: (1/s or None, 1/s, LOW_ZETA at least)."""
+    for p in patches:
+        r = p.to_json()
+        if getattr(p, "state", None) is None or not all(r["x0"] <= x <= r["x1"] and r["y0"] <= y <= r["y1"]
+                                                        for x, y in (there, here)):
+            continue
+        a, b = low_vortex([p], *there, MESO_REACH), low_vortex([p], *here, NEAR)
+        return (a[2] if a is not None else None), (b[2] if b is not None else LOW_ZETA)
+    return None, LOW_ZETA
+
+
 def meso_near(patches, x: float, y: float, reach: float, prefer_near: bool = False):
     """(x, y, UH) of the strongest 0-3 km updraft helicity (the low-level mesocyclone) within ``reach`` m of
     (x, y), on the first of ``patches`` (finest first) that holds (x, y); None below MESO_UH.  ``prefer_near``: as
