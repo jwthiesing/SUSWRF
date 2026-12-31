@@ -2017,14 +2017,14 @@ const Render = (() => {
     const flHook = '    vec3 col = vec3(0.0); float T = 1.0;\n';
     if (src.split(flHook).length === 2) src = src.replace(flHook, '    amb -= (1.0 - flashDim(flashL.b)) * flashL;\n' + flHook);
     else console.warn('chase: flash light hook not found');
-    const gHook = '      for (int i = 0; i < 1000; i++) {\n        float t = tn + (float(i) + jit) * ds;\n        if (t >= te) break;\n';
-    if (src.split(gHook).length === 2) {
+    const gHook = '      for (int i = 0; i < 1000; i++) {\n        float t = min(tn + (float(i) + jit) * ds, te)', gEnd = '        if (t >= te) break;\n        ta = tb;';
+    if (src.split(gHook).length === 2 && src.split(gEnd).length === 2) {
       src = src.replace(gHook, `      float i0 = rd.z < 0.0 ? max(0.0, floor(((gHi - ro.z) / rd.z - tn) / ds) - 1.0) : 0.0;
+      ta = tb = min(tn + i0 * ds, te);
       for (int i = 0; i < 1000; i++) {
-        float t = tn + (i0 + float(i) + jit) * ds;
-        if (t >= te || (rd.z >= 0.0 && ro.z + rd.z * t > gHi)) break;
-`).replace('uniform sampler2D gnd;', 'uniform float gHi; uniform sampler2D gnd;');
-    }
+        float t = min(tn + (i0 + float(i) + jit) * ds, te)`).replace(gEnd, `        if (t >= te || (rd.z >= 0.0 && ro.z + rd.z * t > gHi)) break;
+        ta = tb;`).replace('uniform sampler2D gnd;', 'uniform float gHi; uniform sampler2D gnd;');
+    } else console.warn('chase: ground search hook not found');
     // At grazing angles the unbounded fallback plane used a different
     // asymptotic colour than the adjacent sky ray. Only distant, fogged
     // ground approaches the sky radiance. Keep the solar disk occluded.
@@ -2393,11 +2393,12 @@ const Render = (() => {
     if (hasG == 0 || ro.z >= gHi) return false;
     vec2 a = (-0.5 * size.xy - ro.xy) / rd.xy, b = (0.5 * size.xy - ro.xy) / rd.xy, lo = min(a, b), hi = max(a, b);
     float tn = max(max(lo.x, lo.y), 0.0), te = min(min(hi.x, hi.y), (gHi - ro.z) / max(rd.z, 1e-9)), ds = length(size) / 500.0;
+    float ta = tn, tb = tn, ca = 1e9, cb = gclear(ro + rd * tn), tm;
     for (int i = 0; i < 1000; i++) {
-      float t = tn + (float(i) + 0.5) * ds;
+      float t = min(tn + (float(i) + 0.5) * ds, te), c = gclear(ro + rd * t);
+      if ((c < 0.0 && t < te) || (cb <= min(ca, c) && gdip(ro, rd, ta, t, tm))) return true;
       if (t >= te) break;
-      vec3 p = ro + rd * t;
-      if (p.z < gz(p.xy)) return true;
+      ta = tb; ca = cb; tb = t; cb = c;
     }
     return false;
   }
@@ -6879,7 +6880,8 @@ ${pass === 'near' ? `    float th = float[7](0.02, 0.05, 0.02, 0.012, 0.17, 0.4,
     drawDust(view, G, VPr, eye, W, H);
     if (wildNow && window.WildFx) WildFx.over(wildCtx(view, G, VPr, eye, W, H));
     drawPrecip(view, G, VPr, eye, W, H);
-    drawBolts(view, G, VPr, eye, W, H);
+    // (channels are drawn out to 80 km and more, past VPr's far plane; they use no depth buffer)
+    drawBolts(view, G, L().mul(L().perspective(view.fov, W / H, near, 50), V), eye, W, H);
     drawPower(VPr, W, H, nt.dayK);
     }
     if (bloom) bloomEnd(view, W, H, nt.dayK);

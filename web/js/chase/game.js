@@ -471,7 +471,7 @@ const Chase = (() => {
     // 3.4.8: a new run, a restarted one or a test drive taking over (or ending): the temporal clouds start afresh
     const rid = st.run ? st.run.run_id : null;
     if (rid && st.runSeen && rid !== st.runSeen) camCut(st.run.testdrive ? 'test drive' : 'new run');
-    if (rid && st.runSeen && rid !== st.runSeen) { probeLeave(); FieldProbes.clear(); MiniMap.reset(); }   // (another storm: the probes and its radar are gone)
+    if (rid && st.runSeen && rid !== st.runSeen) { probeLeave(); FieldProbes.clear(); MiniMap.reset(); skyReset(); }   // (another storm: the probes, its radar and its clouds are gone)
     if (rid) st.runSeen = rid;
     await tg;
   }
@@ -780,6 +780,13 @@ const Chase = (() => {
     if (Net.local) return Math.max(policy()?.gap || VOL_MIN, Math.min(VOL_MAX, VOL_LOAD * elapsed));
     return Math.min(5000, Math.max([1000, 2500, 5000][weatherTier()], VOL_LOAD * elapsed));
   }
+  // another run: nothing of the last one's clouds is kept, blended from or taken for up to date, and an answer still on its way is dropped
+  let skyRun = 0;
+  function skyReset() {
+    skyRun++;
+    Object.assign(st, { box: null, volT: null, volModelT: null, volNewAt: 0, volIv: 0, volAt: 0 });
+    farSt.forEach((s, i) => { s.box = null; s.at = 0; Render.setFar(i, null); });
+  }
   async function loadVolume(force) {
     const b0 = activeActor();
     if (st.volBusy || !b0 || (!force && document.hidden)) return;
@@ -791,6 +798,7 @@ const Chase = (() => {
     if (far) { const h = BOX_KM / 2, tile = Net.local ? 1 : 10, cx = Math.round(x/tile)*tile, cy = Math.round(y/tile)*tile; b = [cx - h, cy - h, cx + h, cy + h]; }
     const t0 = performance.now();
     st.volBusy = true; st.volAt = t0;
+    const run = skyRun;
     // wind=1: the model's wind and vortices too, so the blend carries the cloud along them (render.js MIX_FS)
     const q = `/api/volume?x0=${b[0]}&y0=${b[1]}&x1=${b[2]}&y1=${b[3]}&field=cloud&wind=1&adaptive=${weatherTier()}`;
     // the same box as the one shown: blend into the new volume over the time volumes take to come in (smoothed, and
@@ -836,12 +844,14 @@ const Chase = (() => {
         st.volT = t;
       }
       const buf = await r.arrayBuffer();
+      if (run !== skyRun) { st.volT = st.volModelT = null; st.volBusy = false; return; }
       Render.setVolume(b, buf, st.seekAt && asked >= st.seekAt ? 0 : blendMs());   // (a seek: no blend across it)
       st.volNewAt = performance.now();
       // 3.4.8: the first volume asked for after a replay seek is the new time's: no cloud history across its crossfade
       if (st.seekAt && asked >= st.seekAt) { st.seekAt = 0; camCut('replay volume'); }
       st.box = b; st.volErr = ''; st.noStorm = false;
     } catch (e) {
+      if (run !== skyRun) { st.volT = st.volModelT = null; st.volBusy = false; return; }
       st.volErr = st.noStorm && !far ? '' : e.message;
       // no storm in the box (none in the run yet, or far from them): an empty sky over it, so the ground and the car
       // are drawn anyway; the storm comes in when a fetch first finds it
@@ -886,6 +896,7 @@ const Chase = (() => {
       const moved = !s.box || b.some((v, k) => Math.abs(v - s.box[k]) > 1e-6);
       if (!moved && performance.now() - s.at < FAR_EVERY[i] * (1 + (budget?.tier || 0))) continue;
       farBusy = true;
+      const run = skyRun;
       try {
         let q = `/api/volume?x0=${b[0]}&y0=${b[1]}&x1=${b[2]}&y1=${b[3]}&field=cloud&far=1&adaptive=${weatherTier()}&side=${T.side}&nz=${T.nz}`;
         if (st.run.status !== 'running') {
@@ -895,8 +906,11 @@ const Chase = (() => {
         }
         const r = await (st.run.testdrive ? api : skyRequest)(q);
         if (r.status === 204) { farBusy = false; continue; }
-        Render.setFar(i, await r.arrayBuffer(), s.box ? FAR_BLEND : 0);
+        const buf = await r.arrayBuffer();
+        if (run !== skyRun) { farBusy = false; return; }
+        Render.setFar(i, buf, s.box ? FAR_BLEND : 0);
       } catch (e) {
+        if (run !== skyRun) { farBusy = false; return; }
         Render.setFar(i, null);                 // no storm patch out there (or none yet)
       }
       s.box = b; s.at = performance.now();
@@ -1761,11 +1775,13 @@ const Chase = (() => {
     // Settings, Experimental graphics (the 3.3.2-test build): 'next' turns on the new effects (gfx below, and the map's)
     const gfx = st.vis.gfx !== 'off';
     const world = detailed() && WorldLink.ready() ? WorldLink.drawer({ ...view, wet: st.wet, gfx }, sun) : null;
-    const fr = Render.frame({ ...view, res: q.res, autoLines: macLines(), leastScale: ON_MAC && (q.res === '720' || q.res === 'auto' && st.res720) ? .5 : .625, dynRes: q.dynRes !== 'off', loadLevel: budget?.level || 0, frameBudget: 1000 / (cap || 60), vortices: sources, gfx, sun, world, treeWind: tw, scale: q.scale, trees: q.trees !== 'off', density: 2 * q.density, rain: q.rain, detail: q.detail, relief: q.relief, haze: q.haze * (1 - 0.78 * wx.dust) * (1 - 0.3 * wx.humid), dustHaze: wx.dust, base: q.base, wet: st.wet, contrast: q.contrast, stormTint: Number.isFinite(+q.stormTint) ? +q.stormTint : 1, bounce: q.bounce, far: q.far !== 'off', nestStep: Number.isFinite(+q.nestStep) ? +q.nestStep : 2, tdust: Number.isFinite(+q.tdust) ? +q.tdust : 1, quality: q.tricubic, blend: q.blend, seed: (now / 16.7) % 64, precip: q.precip === 'off' ? null : precipView(view),
+    const scene = { ...view, res: q.res, autoLines: macLines(), leastScale: ON_MAC && (q.res === '720' || q.res === 'auto' && st.res720) ? .5 : .625, dynRes: q.dynRes !== 'off', loadLevel: budget?.level || 0, frameBudget: 1000 / (cap || 60), vortices: sources, gfx, sun, world, treeWind: tw, scale: q.scale, trees: q.trees !== 'off', density: 2 * q.density, rain: q.rain, detail: q.detail, relief: q.relief, haze: q.haze * (1 - 0.78 * wx.dust) * (1 - 0.3 * wx.humid), dustHaze: wx.dust, base: q.base, wet: st.wet, contrast: q.contrast, stormTint: Number.isFinite(+q.stormTint) ? +q.stormTint : 1, bounce: q.bounce, far: q.far !== 'off', nestStep: Number.isFinite(+q.nestStep) ? +q.nestStep : 2, tdust: Number.isFinite(+q.tdust) ? +q.tdust : 1, quality: q.tricubic, blend: q.blend, seed: (now / 16.7) % 64, precip: q.precip === 'off' ? null : precipView(view),
                               night, flash: flashAt(now, view.eye), heads: headlights(night), bolts: lightningOn() ? Lightning.bolts(now, view.eye, wx.rainI, ltgInt()) : [],
                               wild: Wild.view(view.eye, wx.u, wx.v, night), wildGz: surfAt(view.eye[0], view.eye[1]).h, wildGround,
                               dust: st.vis.gdust === 'off' ? null : dustView(view, night),   // (Settings, Ground dust)
-                              debrisDt, still: !!(rp && rp.paused), ...temporalView(budget) }, cars);
+                              debrisDt, still: !!(rp && rp.paused), ...temporalView(budget) };
+    const fr = Render.frame(scene, cars);
+    st.shown = { scene, cars };
     if (fr && fr.temporal && fr.temporal.active) st.tcWarm = true;
     hud(fr, view);
     if (Rec.on) Rec.done();
@@ -3267,23 +3283,17 @@ const Chase = (() => {
     Render.setTrees(ss.trees, ss.treeN, ss.treeNear, ss.treeOrigin);
   }
   function photo(withHud) {
+    if (!st.shown) return;
     // (a photo is drawn without the detailed map: all the trees for it, not only the near trunks)
     if (!st.waitGround && detailed() && WorldLink.ready()) { Scenery.state.treeAt = -1e9; sceneryTrees(activeActor(), false, false); }
-    const q = st.vis, keep = { scale: q.scale, blend: q.blend };
-    Object.assign(q, { scale: 1, blend: 0 });
-    const view = camera(0), c = st.car;
-    const cars = st.spec ? [] : [{ kind: c.kind, color: st.color, p: c.p, M: c.matrix, wheels: c.wheelPoses(), hidden: false, probe: myProbe(c, performance.now()) }];
-    if (st.extraCars) cars.push(...st.extraCars());
+    // what the screen last showed, storm, lightning, rain and all, as a sharp still without the detailed map.
+    // 3.4.8: a native one (temporal off: no history, no reallocation); the next screen frame resumes the temporal clouds
+    // afresh (the cut below)
+    const { scene: view, cars } = st.shown;
     // (3.4.11) the native still's program not made yet (the first seconds after a first start): the picture on the screen
-    if (!Render.mainReady || Render.mainReady()) Render.frame({ ...view, res: q.res, autoLines: ON_MAC ? 1080 : 0, dynRes: false, gfx: st.vis.gfx !== 'off', sun: sunDir(), scale: 1, trees: q.trees !== 'off', density: 2 * q.density, rain: q.rain, detail: q.detail, relief: q.relief,
-                   haze: q.haze, base: q.base, wet: st.wet, contrast: q.contrast, stormTint: Number.isFinite(+q.stormTint) ? +q.stormTint : 1, bounce: q.bounce, quality: 1, blend: 0, seed: 0,
-                   wild: Wild.view(view.eye, wx.u, wx.v, st.night), wildGz: surfAt(view.eye[0], view.eye[1]).h, wildGround,
-                   night: st.night,   // (the night as on the screen: a photo at night was drawn by day)
-                   // 3.4.8: the photo is a native still (temporal off: no history, no reallocation); the next screen
-                   // frame resumes the temporal clouds afresh (the cut below)
-                   temporal: 'off' }, cars);
+    if (!Render.mainReady || Render.mainReady()) Render.frame({ ...view, autoLines: ON_MAC ? 1080 : 0, world: null, dynRes: false, loadLevel: 0, scale: 1, quality: 1, blend: 0, seed: 0,
+                                                               debrisDt: 0, temporal: 'off' }, cars);
     camCut('photo');
-    Object.assign(q, keep);
     const v = $('view'), out = document.createElement('canvas');
     out.width = v.width; out.height = v.height;
     const g = out.getContext('2d');

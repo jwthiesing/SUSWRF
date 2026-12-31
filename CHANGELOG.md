@@ -1,3 +1,46 @@
+# 3.5.4.9 | Clean skylines, better photos and riding with friends
+
+### Runs
+
+- SUS-WRF now uses ArWen 3.1.4, with a fix for the hail-aware Thompson scheme.
+
+### Main page
+
+- Editing a front changes that front. It could change a different one.
+- The sea temperature map and the weather preview move with the map centre.
+- After a run ends, the wind brush strokes, sounding pockets and surface lows you set up for the next run show on the map.
+- Space presses the selected button. It used to start the replay.
+- The "Custom" box for the live speed stays open while you type in it.
+- A product that can't be loaded no longer leaves the last one on the map under its name.
+- Dryline day switches off simulated weather, HRRR, snow, fire and hurricane mode.
+- The side labels are no longer cut in half on small screens, and front names can be read in the light theme.
+- Keys no longer act on the page behind an open window.
+- The phone remote no longer shows the wrong radar picture, and says when it is offline.
+- Several smaller fixes to lists, cards and boxes.
+
+### Chase mode
+
+- Hills have a clean skyline. Rays that just grazed a hilltop could miss it, which left the edge ragged and grainy.
+- Lightning bolts more than 40 km away are drawn. Only their flash used to show.
+- Photos have the lightning, rain, headlights, dust and distant storms that are on the screen.
+- When another run takes over, the last run's clouds go at once. They used to fade into the new storm, or stay if both runs had finished at the same model time.
+- When you ride with a friend, the storm, roads, radar, map and sound follow the car you are in.
+- Getting out far from your own car, or teleporting during a ride, no longer leaves you stuck.
+- Chat messages no longer go missing, and the minimap no longer shows an old run's radar.
+- A small town no longer lights the night storm like a city.
+
+### Spectator mode
+
+- Passengers show with their driver on the map and in name tags.
+- Players who are gone disappear after 6 seconds without an answer from the host.
+
+### Known limits
+
+- The clean skyline takes a little graphics card time over hills: about 1.2 ms more a frame on an RTX 4070 Ti at 1920x1080. A few stray dots can remain on steep mountains.
+- Photos are still taken without the detailed map, so trees and ground look different from the screen.
+- The first chase start can wait about 47 seconds while the graphics card prepares the clouds.
+- The chase mode fixes were tested on one PC with the test drive storm and made-up hills, not in a real model run or with a friend over the internet.
+
 # 3.5.4.8 | Cleaner clouds and real sunsets
 
 ### Runs

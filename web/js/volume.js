@@ -310,6 +310,17 @@ const Vol = (() => {
     for (int k = 0; k < 8; k++) { float tm = 0.5 * (ta + tb); vec3 p = ro + rd * tm; if (p.z < gz(p.xy)) tb = tm; else ta = tm; }
     return tb;
   }
+  float gclear(vec3 p) { return p.z - gz(p.xy); }
+  // a ray lowest over the ground somewhere between ta and tb: the lowest place, and whether it is under the ground there
+  // (a crest narrower than the search's step: stepped over by some rays and not by others, the skyline came out ragged)
+  bool gdip(vec3 ro, vec3 rd, float ta, float tb, out float tm) {
+    for (int k = 0; k < 10; k++) {
+      float a = mix(ta, tb, 1.0 / 3.0), b = mix(ta, tb, 2.0 / 3.0);
+      if (gclear(ro + rd * a) < gclear(ro + rd * b)) tb = b; else ta = a;
+    }
+    tm = 0.5 * (ta + tb);
+    return gclear(ro + rd * tm) < 0.0;
+  }
   // the nests (volume.py insets): up to four finer volumes, finest first, each over part of the box from the ground
   // to its own top; a point inside one reads it, blended into the box's volume over its outer 8 %
   uniform sampler3D ins0, ins1, ins2, ins3; uniform int insN; uniform vec4 insBox[4]; uniform float insTop[4];
@@ -458,11 +469,13 @@ const Vol = (() => {
     float tx = min(min(tmx.x, tmx.y), tmx.z);
     if (hasG == 1 && tx > tn) {                               // raised ground in the box: where the ray first meets it
       float te = min(tx, tg), ds = length(size) / 500.0;
+      float ta = tn, tb = tn, ca = 1e9, cb = gclear(ro + rd * tn), tm;      // the last two steps, and the ray's height over the ground there
       for (int i = 0; i < 1000; i++) {
-        float t = tn + (float(i) + jit) * ds;
+        float t = min(tn + (float(i) + jit) * ds, te), c = gclear(ro + rd * t);
+        if (c < 0.0 && t < te) { tg = gcross(ro, rd, tb, t); break; }
+        if (cb <= min(ca, c) && gdip(ro, rd, ta, t, tm)) { tg = gcross(ro, rd, ta, tm); break; }
         if (t >= te) break;
-        vec3 p = ro + rd * t;
-        if (p.z < gz(p.xy)) { tg = gcross(ro, rd, max(t - ds, 0.0), t); break; }
+        ta = tb; ca = cb; tb = t; cb = c;
       }
     }
     bool tree = false; vec4 ga = vec4(0.0);
