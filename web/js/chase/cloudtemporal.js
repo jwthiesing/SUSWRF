@@ -430,6 +430,14 @@ const CloudTemporal = (() => {
       tRep = pd > 0.0 ? min(bestD.r, pd) : bestD.r; tFr = min(bestD.g, tRep); curR = clamp(bestD.b, 0.0, 1.0);
     }
     cur = sane(cur);
+    // Thin cloud is stepped over by many of the rays: a frame in which all of them here did has no distance for it. The one
+    // it had is kept while the history still shows it -- else it is looked for as if it were infinitely far, and the next
+    // ray that meets it finds a history of another depth and drops it
+    if (cloudW <= 1e-4 && skyPix && pd == 0.0 && uReset == 0) {
+      ivec2 hp = clamp(ivec2(uv * uFull), ivec2(0), fullMax);
+      vec4 h0 = texelFetch(uHistAux, hp, 0);
+      if (fin4(h0) && h0.a == 0.0 && h0.x > 0.0 && h0.x < uFarT && texelFetch(uHistCol, hp, 0).a < 0.99) { tRep = h0.x; tFr = min(tFr, tRep); }
+    }
     if (!(tRep > 0.0 && tRep < 6.0e4)) tRep = 1e4;
     if (mw < 1e-4) { vec4 x = toClip(cur); m1 = x; m2 = x * x; mw = 1.0; }
 
@@ -502,7 +510,14 @@ const CloudTemporal = (() => {
     vec4 cc = toClip(cur);
     vec4 lo = min(mu - g * sig, cc), hi = max(mu + g * sig, cc);
     vec4 ctr = 0.5 * (lo + hi), ext = 0.5 * (hi - lo) + vec4(1e-3, 5e-4, 5e-4, 2e-3);
-    vec4 hc = toClip(hist), v = hc - ctr, u = abs(v / ext);
+    vec4 hc = toClip(hist);
+    // Thin cloud (wisps, a weak funnel) that this frame's nine rays stepped over is no proof it is gone: held to them it
+    // was wiped by every frame that missed it and came back at the blend's few per cent, so one that a ray in four meets
+    // showed at half its strength, one in ten at a fifth. It fades by the blend alone, and comes by it: held to the frames
+    // that meet it only, it would be too strong (not through a flash)
+    float opM = max(1.0 - hist.a, 1.0 - mu.w);
+    ext += (1.0 - smoothstep(0.25, 0.6, opM)) * (1.0 - smoothstep(0.4, 0.6, uReactGlobal)) * vec4(max(abs(hc.xyz), abs(mu.xyz)), opM);
+    vec4 v = hc - ctr, u = abs(v / ext);
     float m = max(max(u.x, u.y), max(u.z, u.w));
     // (a flash lights all of it at once: there the old light may not be kept, or the far ground stays a dark line)
     float take = max(own, smoothstep(0.4, 0.6, uReactGlobal));
