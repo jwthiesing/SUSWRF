@@ -114,7 +114,7 @@ grows is checked once. Reached on ArWen 3.1.2: 102 kernels. About 65 s with 2 pr
 
 **What it compares.** Each array a kernel is given, on its own. NaN, infinity and whole-number differences always fail, as do bytes changed outside the arrays.
 
-**Memory.** The check and every test end themselves at a quarter of the computer's memory (4 to 16 GB; `ARHT_MEMORY_GB` sets another limit), or when the computer has less than 12 % left (`memguard.py`). Heavy ones wait for each other. A launch is saved one copy a memory block, however many addresses lead into it: a copy from each address came to 7.7 GB for one RUC launch, held seven times.
+**Memory.** The check and every test end themselves at a quarter of the computer's memory (4 to 16 GB; `ARHT_MEMORY_GB` sets another limit), or when the computer has less than 12 % left (`memguard.py`). Heavy ones wait for each other. A launch is saved one copy a memory block, however many addresses lead into it: a copy from each address came to 9.2 GB for one launch of a RUC suite, and the check holds about six.
 
 | measure (`verify.py`) | fails over | largest seen where rounding decides nothing |
 |---|---|---|

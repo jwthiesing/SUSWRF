@@ -125,23 +125,24 @@ class Side:
         ptrs = {int.from_bytes(packed[o:o + 8], "little"): w for o, w in refs}
         ptrs.update((p, True) for p in kept)
         # one region a block, from the first address in it: a table can hold hundreds of addresses in one (RUC's scratch), and a copy
-        # from each of them to the block's end was 7.7 GB, held seven times
+        # from each of them to the block's end was 9.2 GB, and about six are held
         self.block, end = {}, 0
         for p in sorted(ptrs.keys() | here):
             if p >= end:
                 at, end = p, p + L.mr_extent(p)
                 self.regions[at] = np.frombuffer((ctypes.c_char * (end - at)).from_address(at), np.uint8)
             self.block[p] = at
-        # a view can stand for more than its shape: work space handed over as its first part, then used whole
+        # a view can stand for more than its shape: work space handed over as its first part, then used whole (what lies past the next
+        # address is that one's: compared from each, a block with 28 arrays was compared 28 times)
+        starts = sorted(ptrs.keys() | here)                                 # (RUC's scratch is one block with an address for each array in it)
         for p in here:
             own = [q for q in self.fields if q[1] == p]
             name, _, dt, *_ = max(own, key=_span)
             at = (_span(max(own, key=_span)) + dt.itemsize - 1) // dt.itemsize * dt.itemsize
-            n = (self._left(p) - at) // dt.itemsize
+            n = min([self._left(p) - at] + [q - p - at for q in starts if q >= p + at][:1]) // dt.itemsize
             if n > 0:
                 self.fields.append((f"{name} (past its shape)", p, dt, (n,), (dt.itemsize,), False, at))
         types = _types(f, names, args)
-        starts = sorted(ptrs.keys() | here)                                 # (RUC's scratch is one block with an address for each array in it)
         for k, p in enumerate(sorted(ptrs.keys() - here)):                  # named by nothing: words, read as binary32, up to the next address
             n = min([self._left(p)] + [q - p for q in starts if q > p][:1]) // 4
             if n:

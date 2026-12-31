@@ -105,6 +105,12 @@ class Wrong(unittest.TestCase):
             f = cp.RawModule(code=SRC).get_function("two")
         side = verify.Side(f, (N // 256, 1, 1), (256, 1, 1), a)
         self.assertLessEqual(sum(r.size for r in side.save().values()), whole.nbytes + self.x.nbytes + 65536)
+        # and every byte of it is compared once: the arrays, and what lies between them
+        at = lambda fd: fd[1] + fd[6]
+        spans = sorted({(at(fd), at(fd) + verify._span(fd)) for fd in side.fields})
+        self.assertTrue(all(one[1] <= two[0] for one, two in zip(spans, spans[1:])), spans)
+        first = verify.address(a[1])
+        self.assertGreaterEqual(sum(e - b for b, e in spans if b >= first and e <= first + 7 * N * 4), 7 * N * 4)
         r = self.both("two", args=a)
         self.assertIsNone(verify.verdict(r))
         self.assertLessEqual({"big", "small", "kind"}, set(r["fields"]))
