@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import logging
 import math
 import re
 import threading
@@ -25,6 +26,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from . import geo
+
+log = logging.getLogger(__name__)
 
 KE_RE = 4.0 / 3.0 * 6371000.0
 BEAMWIDTH = 0.95                     # deg (WSR-88D)
@@ -815,10 +818,31 @@ def _wrf_refl(st, cfg):
     for a scheme it has no between-steps operator for."""
     import cupy as cp
     try:
-        from gpuwm.da.obsop import simulated_reflectivity
-        return cp.ascontiguousarray(simulated_reflectivity(st, cfg), dtype=cp.float32).copy()
-    except Exception:
+        from gpuwm.core import refl
+        from gpuwm.da import obsop
+        for mod in (obsop, refl):
+            if not getattr(mod._array_module, "own_arrays", False):
+                mod._array_module = _own_arrays(mod._array_module, cp)
+        return cp.ascontiguousarray(obsop.simulated_reflectivity(st, cfg), dtype=cp.float32).copy()
+    except Exception as exc:
+        mp = int(cfg.mp_physics)
+        if mp not in _NO_REFL:                    # said once a scheme: the estimate caps hail at 70 dBZ
+            _NO_REFL.add(mp)
+            log.warning("mp_physics %d: no reflectivity of the scheme's own, estimated from its water and ice (%s: %s)",
+                        mp, type(exc).__name__, exc)
         return None
+
+
+_NO_REFL: set = set()
+
+
+def _own_arrays(which, cp):
+    """gpuwm's array test, with the Metal and processor backends' arrays taken as the device's: they are NumPy
+    subclasses, so it called them host arrays, and only three schemes have a host reflectivity."""
+    def module(value):
+        return cp if isinstance(value, cp.ndarray) else which(value)
+    module.own_arrays = True
+    return module
 
 
 Z_FLOOR = 1.0e-4                  # mm6/m3 (-40 dBZ): the log fields' value where there is no echo
