@@ -136,6 +136,18 @@ class Plots(unittest.TestCase):
         shown = [int(re.search(r"at (\d+)", p)[1]) for p in parts]
         self.assertEqual(shown, [240, 540, 780, 1080, 1320, 1620, 1860, 2160, 2400])        # (the last: ready for the next volume)
 
+    def test_the_next_volume_has_a_plot_before_it_is_listed(self):
+        """A volume timed ahead of the clock is not listed yet: the newest plot starts where that one will."""
+        from arhtmodelviewer import server
+        now = time.time()
+        vols = [(Path(f"KTLX19990503_2130{k:02d}_V06"), int(now) + t) for k, t in enumerate((-40, -20, 20))]
+        radar = types.SimpleNamespace(icao="KTLX", export=True, volume_seconds=270.0, lat=35.0, lon=-97.0)
+        sim = types.SimpleNamespace(radars=[radar], run_dir=Path("x"), dow_since={}, start_ms=0)
+        with mock.patch.object(polling, "volumes", return_value=vols):
+            got = server._poll_frames(sim, None, None)
+        self.assertEqual(len(got), 3)
+        self.assertEqual(got[-1], (int(now) - 19, math.inf))
+
     def test_kept_every_minute_and_only_inside(self):
         n = metars.MetarNet
         net = self.net()

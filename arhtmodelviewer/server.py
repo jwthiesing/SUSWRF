@@ -140,15 +140,16 @@ def _poll_frames(sim, lat, lon) -> list:
     r = radars[0]
     if lat is not None and lon is not None:
         r = min(radars, key=lambda q: (q.lat - lat) ** 2 + (q.lon - lon) ** 2)
-    out, now = [], time.time()
+    out, now, last = [], time.time(), 0
     vols = polling.volumes(sim.run_dir, r.icao, sim.dow_since.get(r.icao, 0.0))
     for k, (p, t) in enumerate(vols):
         m = polling._ARCHIVE.match(p.name)
         if t <= now:
             begin = _dt_utc(m[2] + m[3]).timestamp() - sim.start_ms / 1000.0
             out.append((polling.begins(vols, k, r.volume_seconds), begin + r.volume_seconds))
+            last = t
     # and the next volume, which GR2Analyst may get before it reads the plots again: the newest until then
-    return out[-polling.LISTED:] + ([(vols[-1][1] + 1.0, math.inf)] if out else [])
+    return out[-polling.LISTED:] + ([(last + 1.0, math.inf)] if out else [])
 
 
 def _dt_utc(s: str):
