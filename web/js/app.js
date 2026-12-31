@@ -561,7 +561,7 @@ async function drylineDay() {
   const s = S.setup;
   // the storms: only the dryline's
   s.storms = []; s.zones = []; s.nudgers = []; s.cyclones = [];
-  $('olOn').checked = false; $('olTowers').checked = false; $('olMergers').checked = false;
+  $('olOn').checked = false; $('olTowers').checked = false; $('olMergers').checked = false; extrasState();
   s.auto_storms = readAutoForm();
   // the air: the sounding (no simulated weather, HRRR, snow, fire or hurricane run)
   $('winOn').checked = $('fireOn').checked = $('hurOn').checked = false;
@@ -708,6 +708,7 @@ function autoCfg() {                  // the run's while it runs, else the setup
 function applyAutoToForm() {
   const a = { ...((S.defaults && S.defaults.settings.auto_storms) || {}), ...((S.setup && S.setup.auto_storms) || {}) };
   $('olOn').checked = !!a.on; $('olTowers').checked = a.towers !== false; $('olMergers').checked = a.mergers !== false;
+  extrasState();
   $('olRate').value = a.rate; $('olArea').value = a.area_km;
   $('olStart').value = a.start_min; $('olEnd').value = a.end_min;
   $('olPush').value = a.push; $('olRadius').value = a.radius_km;
@@ -721,7 +722,11 @@ function readAutoForm() {
            push: num('olPush', 3, 20, 10), radius_km: num('olRadius', 4, 20, 12), texture: num('olTexture', 0, 3, 1) };
 }
 
+// satellite towers and mergers do nothing without the outbreak (sim._start_storm)
+function extrasState() { $('olTowers').disabled = $('olMergers').disabled = !$('olOn').checked; }
+
 async function onAutoChange() {
+  extrasState();
   const a = readAutoForm();
   try {
     if (runActive()) await api('/api/run/auto', a);

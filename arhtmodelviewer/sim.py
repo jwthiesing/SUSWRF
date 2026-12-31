@@ -88,7 +88,7 @@ DEFAULT_SETTINGS = {
     # rates -- each started as a cluster of updraft pushes; ArWen, with the microphysics and
     # physics chosen in Setup, decides what becomes of them
     # every storm that starts on its own (warm sector, fronts, initiation areas) gets its own size,
-    # push and motion, satellite towers ("towers") and 0-3 later cells sent into it ("mergers");
+    # push and motion; with the outbreak on, also satellite towers ("towers") and 0-3 later cells sent into it ("mergers");
     # "texture" scales the open warm sector's small variations (boundaries.WarmSectorTexture, 0 = none)
     "auto_storms": {"on": False, "rate": 1.2, "area_km": 400.0, "start_min": 15.0, "end_min": 270.0,
                     "push": 10.0, "radius_km": 12.0, "towers": True, "mergers": True, "texture": 1.0},
@@ -3976,7 +3976,7 @@ class Simulation:
         """A storm start at (x, y) now, each with its own character so no two grow alike: a main
         push of its own size (x0.6-1.4), strength (x0.8-1.25), height and timing, moving at about
         the Bunkers right-mover motion (+-20 %, +-15 deg).  In OutbreakLab mode it grows for 7-20 min
-        and lasts 17-42 min, else 4-10 min and 10-20 min.  Then 0-5 smaller satellite towers that go
+        and lasts 17-42 min, else 4-10 min and 10-20 min.  In OutbreakLab mode only: 0-5 smaller satellite towers that go
         up at different times and merge into it, scattered over an ellipse (round cluster .. line of
         towers; lined up along ``axis`` (rad) on a boundary), and 0-3 separate cells sent into it
         later on their own motion (_plan_mergers).  Returns the main start, or None if a fixed-size
@@ -4010,9 +4010,10 @@ class Simulation:
             return None
         # synoptic storms (outbreak): no merger cells or satellite towers -- those are OutbreakLab's forcing; storms
         # that grow out of the simulated weather meet and merge on their own
-        if ao.get("mergers", True) and not outbreak:
+        extras = bool(ao.get("on")) and not outbreak         # (a front's or an initiation area's storms alone get neither)
+        if ao.get("mergers", True) and extras:
             self._plan_mergers(main)
-        if not ao.get("towers", True) or outbreak or (self.env.grid.dx <= CLUSTER_DX and not CLASSIC_STARTS):
+        if not ao.get("towers", True) or not extras or (self.env.grid.dx <= CLUSTER_DX and not CLASSIC_STARTS):
             return main                             # (a thermal cluster has its own towers)
         zc, dp = ((1200, 1600), (1100, 1400)) if CLASSIC_STARTS else ((1000, 1500), (1000, 1300))
         n = r.choices(range(6), weights=[0.08, 0.17, 0.25, 0.25, 0.15, 0.10])[0]

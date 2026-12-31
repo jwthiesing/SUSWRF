@@ -81,5 +81,27 @@ class PlacedStorms(unittest.TestCase):
         self.assertIn("never got GPU memory in time", self.e.events[-1])
 
 
+class Extras(unittest.TestCase):
+    """Satellite towers and merger cells (sim._start_storm): only while the auto outbreak is on."""
+
+    def extras(self, outbreak=False, **auto):
+        import random
+        from arhtmodelviewer import sim
+        towers, mergers = [], []
+        s = N(engine=N(t=0.0, add_start=towers.append), env=N(grid=N(dx=1000.0)), _rng=random.Random(3),
+              _motion=lambda kind: (10.0, 8.0), _auto=lambda: auto, _boosted=lambda x, y, wt, rh, dur: (wt, rh, dur),
+              _thermal_cluster=lambda *a, **k: N(id=1, t0=0.0), _plan_mergers=mergers.append, _shape=lambda **k: {"aspect": 0.0})
+        for _ in range(20):
+            sim.Simulation._start_storm(s, 0.0, 0.0, "front", axis=0.5, outbreak=outbreak)
+        return len(towers) > 0, len(mergers) > 0
+
+    def test_only_with_the_outbreak(self):
+        self.assertEqual(self.extras(on=False, towers=True, mergers=True), (False, False))      # a front's storms
+        self.assertEqual(self.extras(), (False, False))
+        self.assertEqual(self.extras(on=True, towers=True, mergers=True), (True, True))
+        self.assertEqual(self.extras(on=True, towers=False, mergers=True), (False, True))
+        self.assertEqual(self.extras(on=True, outbreak=True), (False, False))                   # synoptic storms'
+
+
 if __name__ == "__main__":
     unittest.main()

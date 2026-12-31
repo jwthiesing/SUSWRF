@@ -22,8 +22,12 @@ test("a setup loaded while the last run is stopping keeps its auto-outbreak sett
   const $ = form(), S = { defaults: { settings: { auto_storms: { on: false, rate: 1.2, area_km: 400, start_min: 15, end_min: 270, push: 10, radius_km: 12 } } },
     run: { status: 'stopping', settings: { auto_storms: { on: false, rate: 1.2 } } }, setup: { auto_storms: { on: true, rate: 6, texture: 2 } } };
   const read = new Function('$', 'S', part('const runActive') + part('function autoCfg') + part('function applyAutoToForm') +
-    part('function readAutoForm') + ';applyAutoToForm();return readAutoForm();')($, S);
+    part('function readAutoForm') + part('function extrasState') + ';applyAutoToForm();return readAutoForm();')($, S);
   assert.deepEqual([read.on, read.rate, read.texture, read.area_km], [true, 6, 2, 400]);
+  assert.equal($('olTowers').disabled, false);                 // (towers and mergers go with the outbreak)
+  $('olOn').checked = false;
+  new Function('$', part('function extrasState') + ';extrasState();')($);
+  assert.deepEqual([$('olTowers').disabled, $('olMergers').disabled], [true, true]);
 });
 
 test('a sounding whose changes were baked in is not changed again', () => {
