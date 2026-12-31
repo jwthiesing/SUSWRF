@@ -19,6 +19,7 @@
 
 - **Temporal clouds** is now on Automatic for everyone who has not saved display settings. It was Off. Saved settings stay as they are.
 - A new storm volume is prepared over several frames, so there is less stutter once a second.
+- While you play and run a storm with a fine tornado zoom on the same computer, the picture is no longer held to 45 fps and 85% resolution if the model has at least twice the speed it needs. It still gives way as soon as the model falls behind.
 - On a computer that is far too slow, quality drops faster. After a step up that did not hold, it waits longer before the next one.
 - Browsers that don't report the GPU's time now lower the quality too when they are slow.
 - In browsers that don't report the GPU's time (Firefox, Safari), one or two hitches no longer lower the picture's resolution, and a frame limit above the screen's own rate no longer does either.

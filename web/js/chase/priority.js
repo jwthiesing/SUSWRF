@@ -15,7 +15,7 @@ const ChasePriority = (() => {
   const cloudCap = level => levels[Math.max(0, Math.min(levels.length - 1, level | 0))].cloud;
   function create() {
     let id, average, active=false, level=0, good=0, zoom=false, heavy=false, defer=0;
-    let tier=0, tierUp=0, tierDown=0, lifted=false;
+    let tier=0, tierUp=0, tierDown=0, lifted=false, spare=false;
     function update(run, now) {
       const limit = +run?.settings?.speed_limit;
       active = !!(run && run.status === 'running' && !run.testdrive && !run.replay);
@@ -24,7 +24,7 @@ const ChasePriority = (() => {
         average = undefined;
         level = good = defer = 0;
         tier = tierUp = tierDown = 0; lifted = false;
-        zoom = false;
+        zoom = spare = false;
       }
       if (!active) return;
       const next = !!run.tornado || !!run.nests?.length;
@@ -32,9 +32,14 @@ const ChasePriority = (() => {
       zoom = next;
       // Fine tornado zooms can cost substantial model throughput even above 1x.
       heavy = run.nests?.length >= 3 || (run.tornado?.dx > 0 && run.tornado.dx <= 60);
-      const speed = run.realtime?.on ? run.realtime.speed ?? run.speed : run.speed;
+      let speed = run.realtime?.on ? run.realtime.speed ?? run.speed : run.speed;
+      // held to the clock, a run never goes over 1x: once it keeps up, what it could do (speedgov.py) says if it has time to spare
+      const could = run.realtime?.on ? +run.realtime.capacity || 0 : 0;
+      if (speed >= .95 && could > speed) speed = could;
+      // twice what it needs: a fine zoom takes nothing from it (measured at 55 m: 60 fps at full scale, the model 30 s ahead all along)
+      spare = could >= (spare ? 1.6 : 2) && (speed >= .95 || run.run_ahead?.lead > 0.5);
       if (run.run_ahead?.lead > 0.5 || (limit > 0 && limit < 1)) {
-        average = undefined;
+        average = could || undefined;
         level = good = 0;
         settleTier(0);
         return;
@@ -61,7 +66,7 @@ const ChasePriority = (() => {
       if (mode === 'on') return {level:2, ...levels[2], fixed:true};
       if (!active) return null;
       const starting = now < defer;
-      const index = Math.max(level, mode === 'sim' ? 2 : hosting ? 1 : 0, starting ? 2 : heavy ? 1 : 0);
+      const index = Math.max(level, mode === 'sim' ? 2 : hosting ? 1 : 0, starting ? 2 : heavy && !spare ? 1 : 0);
       // Lift only the fine-nest floor. Keep the L1 render scale and weather
       // cadence, and yield immediately to a measured simulation slowdown.
       const fast = mode === 'auto' && !hosting && !starting && heavy && level === 0 &&

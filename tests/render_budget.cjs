@@ -67,6 +67,17 @@ console.log('PASS cloud resolution caps');
   assert.equal(cap(9001),30);
 }
 {
+  // held to 1x by the clock: what the model could do decides, ahead of the clock or not
+  const at=(capacity,speed=1,more={})=>{ const p=P.create(); p.update({...run,nests:[1,2,3],speed,realtime:{on:true,speed,capacity},...more},0); return p.read(true,'auto',false,8000,true,6); };
+  assert.equal(at(5).fps,60); assert.equal(at(5,1,{run_ahead:{lead:20}}).fps,60);
+  assert.equal(at(1.1).fps,45); assert.equal(at(1.1,1,{run_ahead:{lead:20}}).fps,45); assert.equal(at(null).fps,45);
+  assert.deepEqual([at(2.4).fps,at(2.4).scale,at(1.5).scale],[60,1,.85]);      // (twice what it needs: no floor for a fine zoom)
+  const q=P.create(), scale=c=>{ q.update({...run,nests:[1,2,3],realtime:{on:true,speed:1,capacity:c}},0); return q.read(true,'auto',false,8000).scale; };
+  assert.deepEqual([1.9,2.1,1.8,1.7,1.5,1.9,2].map(scale),[.85,1,1,1,.85,.85,1]);
+  assert.equal(q.read(true,'auto',true,8000).scale,.85); assert.equal(q.read(true,'sim',false,8000).fps,30);
+  assert.equal(at(5,.7).level,2);                    // (behind the clock: slow, whatever it could do)
+}
+{
   // the 60 fps lift: 10 ms to enter, 14 ms to leave, so an average near one threshold cannot flip the cap
   const p=P.create(); p.update({...run,nests:[1,2,3],speed:2},0);
   const cap=ms=>p.read(true,'auto',false,8000,true,ms).fps;
