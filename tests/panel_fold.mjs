@@ -6,7 +6,7 @@ const EXE = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:
 const FOLDED = 49;                      // the 48 px rail and the panel's edge
 const wait = ms => new Promise(r => setTimeout(r, ms)), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fold'));
 let bad = 0; const check = (name, ok, d = '') => { if (!ok) bad++; console.log(ok ? 'PASS' : 'FAIL', name, d); };
-const srv = spawn(path.join(ROOT, 'runtime/venv/Scripts/python.exe'), ['-B', '-m', 'arhtmodelviewer', 'serve', String(P), '--no-browser', '--child'], { cwd: ROOT, env: { ...process.env, PYTHONUTF8: '1' }, stdio: 'ignore' });
+const srv = spawn(path.join(ROOT, 'runtime/venv/Scripts/python.exe'), ['-B', '-m', 'arhtmodelviewer', 'serve', String(P), '--no-browser', '--child'], { cwd: ROOT, env: { ...process.env, ARHT_MEMORY_GUARD: '1', PYTHONUTF8: '1' }, stdio: 'ignore' });
 const br = spawn(EXE, ['--headless=new', '--edge-skip-compat-layer-relaunch', '--no-first-run', '--disable-extensions', '--window-size=1600,900', `--remote-debugging-port=${C}`, `--user-data-dir=${tmp}`, 'about:blank'], { stdio: 'ignore' });
 try {
   for (let i = 0; i < 200; i++) { try { if ((await fetch(U + 'api/state')).ok) break; } catch { } await wait(200); }

@@ -9,7 +9,7 @@ const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', d
 const ask = async (p, body) => { const r = await fetch(url + p, { ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(60000) }); return r.json(); };
 const until = async (what, f, ms) => { for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(400)) { try { const v = await f(); if (v) return v; } catch { /* not yet */ } } throw Error('waited too long: ' + what); };
 const log = fs.openSync(path.join(dir, 'server.log'), 'w');
-const srv = spawn(PY, ['-m', 'arhtmodelviewer', 'serve', String(port), '--no-browser', '--backend', backend], { cwd: ROOT, detached: true, stdio: ['ignore', log, log], env: { ...process.env, ARHTMODELVIEWER_NO_UPDATE: '1' } });
+const srv = spawn(PY, ['-m', 'arhtmodelviewer', 'serve', String(port), '--no-browser', '--backend', backend], { cwd: ROOT, detached: true, stdio: ['ignore', log, log], env: { ...process.env, ARHT_MEMORY_GUARD: '1', ARHTMODELVIEWER_NO_UPDATE: '1' } });
 let br = null, id = null;
 try {
   const d = await until('the server', () => ask('/api/defaults'), 90000), s = d.settings;

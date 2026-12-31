@@ -35,7 +35,7 @@ class Checker:
         from arhtmodelviewer import cpu
         self.builders = ThreadPoolExecutor(cpu.threads())
         self.kernels, self.failed = {}, failed
-        self.part, self.per, self.seen, self.where = "", PER, collections.Counter(), None
+        self.part, self.per, self.seen, self.texts, self.where = "", PER, collections.Counter(), set(), None
 
     def made(self, f) -> None:
         """Its processor build started while the storm is still being set up: compiling is most of a first check's time."""
@@ -47,9 +47,10 @@ class Checker:
         args = getattr(f, "_args", None)                                    # (each build of a text, by its switches, is a program of its own)
         text = hashlib.sha256((f._spec["body"] + (str(f._pipe.switch(args)) if args else "")).encode()).hexdigest()[:12]
         k = (f.name, text, self.part if self.per > 1 else None)             # (while the storm only grows: a text never seen, once)
-        if self.per == 1 and any(q[:2] == k[:2] for q in self.seen):
+        if self.per == 1 and k[:2] in self.texts:
             return False
         self.seen[k] += 1
+        self.texts.add(k[:2])
         self.where = text
         return self.seen[k] <= self.per
 
@@ -306,10 +307,13 @@ def main(argv=None) -> int:
         wanted[k] = (field, how)
     print("Checking the GPU's results against the processor's" + (f" ({why})" if why else "") + ("; faults put in on purpose" if wanted else ""), flush=True)
     logging.getLogger("arhtmodelviewer").setLevel(logging.ERROR)
-    if not wanted:
-        record.begun()
+    from arhtmodelviewer import memguard
+    memguard.start()
     try:
-        d = run(wanted, lambda x: print("  " + x, flush=True), a.suite)
+        with memguard.turn(lambda x: print(x, flush=True)):
+            if not wanted:
+                record.begun()
+            d = run(wanted, lambda x: print("  " + x, flush=True), a.suite)
     except Exception as e:                  # noqa: BLE001 - whatever stopped it: say so, and keep what is known
         import traceback
         traceback.print_exc()

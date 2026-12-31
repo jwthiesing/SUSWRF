@@ -97,6 +97,22 @@ class Wrong(unittest.TestCase):
         self.assertIsNone(verify.verdict(self.both("level", args=f())))
         self.assertIn("soil (past its shape)", verify.verdict(self.both("level", ("soil", "scale"), f())))
 
+    def test_many_arrays_in_one_block_are_copied_once(self):
+        """A copy from each address to the block's end filled a 64 GB Mac (the land models' work space, December 2026)."""
+        whole = cp.zeros(8 * N, f4)
+        a = (self.x, whole[N:2 * N], whole[5 * N:6 * N], whole[3 * N:4 * N].view(i4), i4(N))
+        with check.faults({}):
+            f = cp.RawModule(code=SRC).get_function("two")
+        side = verify.Side(f, (N // 256, 1, 1), (256, 1, 1), a)
+        self.assertLessEqual(sum(r.size for r in side.save().values()), whole.nbytes + self.x.nbytes + 65536)
+        r = self.both("two", args=a)
+        self.assertIsNone(verify.verdict(r))
+        self.assertLessEqual({"big", "small", "kind"}, set(r["fields"]))
+        for fault in ("big", "small", "kind"):
+            self.assertIn(fault + ": ", verify.verdict(self.both("two", (fault, "skip"), (self.x, *(cp.zeros_like(q) for q in a[1:4]), i4(N)))))
+            whole[...] = 0
+            self.assertIn(fault + ": ", verify.verdict(self.both("two", (fault, "skip"), a)))
+
     def test_nan_always_counts(self):
         a = np.ones(100, f4)
         b = a.copy(); b[3] = np.nan

@@ -3,7 +3,7 @@
 import { spawn, spawnSync } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os';
 const ROOT = path.resolve(process.argv[2]), OUT = path.resolve(process.argv[3]), MODE = process.argv[4] || 'balanced', PY = process.argv[5] || path.join(ROOT, 'runtime/venv/Scripts/python.exe'), P = 8871, C = 8872, U = `http://127.0.0.1:${P}`;
 fs.mkdirSync(OUT, { recursive: true }); const wait = ms => new Promise(r => setTimeout(r, ms)), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'startup')), dl = path.join(tmp, 'dl'); fs.mkdirSync(dl);
-const srv = spawn(PY, ['-B', '-m', 'arhtmodelviewer', 'serve', String(P), '--no-browser', '--child'], { cwd: ROOT, env: { ...process.env, PYTHONUTF8: '1' }, stdio: ['ignore', fs.openSync(path.join(OUT, 'server.log'), 'w'), fs.openSync(path.join(OUT, 'server.err'), 'w')] });
+const srv = spawn(PY, ['-B', '-m', 'arhtmodelviewer', 'serve', String(P), '--no-browser', '--child'], { cwd: ROOT, env: { ...process.env, ARHT_MEMORY_GUARD: '1', PYTHONUTF8: '1' }, stdio: ['ignore', fs.openSync(path.join(OUT, 'server.log'), 'w'), fs.openSync(path.join(OUT, 'server.err'), 'w')] });
 let edge, bad = 0; const check = (n, ok, d = '') => { if (!ok) bad++; console.log(ok ? 'PASS' : 'FAIL', n, d); };
 try {
   for (let i = 0; i < 150; i++) { try { if ((await fetch(U + '/api/state')).status) break; } catch { } await wait(300); }
